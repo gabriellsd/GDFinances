@@ -15,12 +15,39 @@ export type CreateIntent =
   | "category"
   | null;
 
+export type TransactionColumnKey =
+  | "status"
+  | "date"
+  | "description"
+  | "institution"
+  | "method"
+  | "category"
+  | "account"
+  | "amount"
+  | "actions";
+
+export const DEFAULT_TRANSACTION_COLUMN_WIDTHS: Record<
+  TransactionColumnKey,
+  number
+> = {
+  status: 48,
+  date: 96,
+  description: 160,
+  institution: 112,
+  method: 80,
+  category: 112,
+  account: 140,
+  amount: 96,
+  actions: 64,
+};
+
 interface UIState {
   sidebarCollapsed: boolean;
   mobileNavOpen: boolean;
   commandOpen: boolean;
   createIntent: CreateIntent;
   financeMonth: FinanceMonth;
+  transactionColumnWidths: Record<TransactionColumnKey, number>;
   toggleSidebar: () => void;
   setSidebarCollapsed: (value: boolean) => void;
   setMobileNavOpen: (value: boolean) => void;
@@ -29,6 +56,10 @@ interface UIState {
   closeCreate: () => void;
   setFinanceMonth: (year: number, month: number) => void;
   shiftFinanceMonth: (delta: number) => void;
+  setTransactionColumnWidth: (
+    key: TransactionColumnKey,
+    width: number
+  ) => void;
 }
 
 export const useUIStore = create<UIState>()(
@@ -39,6 +70,7 @@ export const useUIStore = create<UIState>()(
       commandOpen: false,
       createIntent: null,
       financeMonth: currentFinanceMonth(),
+      transactionColumnWidths: { ...DEFAULT_TRANSACTION_COLUMN_WIDTHS },
       toggleSidebar: () =>
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
       setSidebarCollapsed: (value) => set({ sidebarCollapsed: value }),
@@ -61,13 +93,32 @@ export const useUIStore = create<UIState>()(
           writeFinanceMonthCookie(financeMonth);
           return { financeMonth };
         }),
+      setTransactionColumnWidth: (key, width) =>
+        set((state) => ({
+          transactionColumnWidths: {
+            ...state.transactionColumnWidths,
+            [key]: width,
+          },
+        })),
     }),
     {
       name: "gdfinances-ui",
       partialize: (state) => ({
         sidebarCollapsed: state.sidebarCollapsed,
         financeMonth: state.financeMonth,
+        transactionColumnWidths: state.transactionColumnWidths,
       }),
+      merge: (persisted, current) => {
+        const stored = (persisted ?? {}) as Partial<UIState>;
+        return {
+          ...current,
+          ...stored,
+          transactionColumnWidths: {
+            ...DEFAULT_TRANSACTION_COLUMN_WIDTHS,
+            ...(stored.transactionColumnWidths ?? {}),
+          },
+        };
+      },
       onRehydrateStorage: () => (state) => {
         if (state?.financeMonth) writeFinanceMonthCookie(state.financeMonth);
       },

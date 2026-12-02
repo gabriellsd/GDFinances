@@ -35,7 +35,11 @@ import {
 import { formatCurrency, formatDate } from "@/utils/format";
 import { cn } from "@/lib/utils";
 import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
-import { useUIStore } from "@/store/ui-store";
+import {
+  type TransactionColumnKey,
+  useUIStore,
+} from "@/store/ui-store";
+import { ResizableColumnHeader } from "@/features/transactions/components/resizable-column-header";
 import {
   expandRecurringForMonth,
   isProjectedTransactionId,
@@ -94,7 +98,26 @@ export function TransactionsManager({
   void _categories;
   const router = useRouter();
   const openCreate = useUIStore((s) => s.openCreate);
+  const columnWidths = useUIStore((s) => s.transactionColumnWidths);
+  const setTransactionColumnWidth = useUIStore(
+    (s) => s.setTransactionColumnWidth
+  );
   const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
+
+  function resizeColumn(key: TransactionColumnKey, width: number) {
+    setTransactionColumnWidth(key, width);
+  }
+
+  const tableMinWidth =
+    columnWidths.status +
+    columnWidths.date +
+    columnWidths.description +
+    columnWidths.institution +
+    columnWidths.method +
+    columnWidths.category +
+    columnWidths.account +
+    columnWidths.amount +
+    columnWidths.actions;
   const [pending, startTransition] = useTransition();
   const [pendingDelete, setPendingDelete] =
     useState<TransactionWithRelations | null>(null);
@@ -610,18 +633,88 @@ export function TransactionsManager({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[860px] table-fixed text-sm">
+              <table
+                className="table-fixed text-sm"
+                style={{ width: tableMinWidth, minWidth: tableMinWidth }}
+              >
+                <colgroup>
+                  <col style={{ width: columnWidths.status }} />
+                  <col style={{ width: columnWidths.date }} />
+                  <col style={{ width: columnWidths.description }} />
+                  <col style={{ width: columnWidths.institution }} />
+                  <col style={{ width: columnWidths.method }} />
+                  <col style={{ width: columnWidths.category }} />
+                  <col style={{ width: columnWidths.account }} />
+                  <col style={{ width: columnWidths.amount }} />
+                  <col style={{ width: columnWidths.actions }} />
+                </colgroup>
                 <thead>
                   <tr className="border-b border-border/70 bg-secondary/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <th className="w-12 px-3 py-3 font-medium">Situação</th>
-                    <th className="w-24 px-2 py-3 font-medium">Data</th>
-                    <th className="w-40 px-2 py-3 font-medium">Descrição</th>
-                    <th className="w-28 px-2 py-3 font-medium">Instituição</th>
-                    <th className="w-20 px-2 py-3 font-medium">Forma</th>
-                    <th className="w-28 px-2 py-3 font-medium">Categoria</th>
-                    <th className="px-2 py-3 font-medium">Conta</th>
-                    <th className="w-24 px-2 py-3 text-right font-medium">Valor</th>
-                    <th className="w-16 px-2 py-3 text-right font-medium">Ações</th>
+                    <ResizableColumnHeader
+                      label="Situação"
+                      width={columnWidths.status}
+                      minWidth={40}
+                      maxWidth={80}
+                      onResize={(width) => resizeColumn("status", width)}
+                    />
+                    <ResizableColumnHeader
+                      label="Data"
+                      width={columnWidths.date}
+                      minWidth={72}
+                      maxWidth={140}
+                      onResize={(width) => resizeColumn("date", width)}
+                    />
+                    <ResizableColumnHeader
+                      label="Descrição"
+                      width={columnWidths.description}
+                      minWidth={96}
+                      maxWidth={360}
+                      onResize={(width) => resizeColumn("description", width)}
+                    />
+                    <ResizableColumnHeader
+                      label="Instituição"
+                      width={columnWidths.institution}
+                      minWidth={80}
+                      maxWidth={280}
+                      onResize={(width) => resizeColumn("institution", width)}
+                    />
+                    <ResizableColumnHeader
+                      label="Forma"
+                      width={columnWidths.method}
+                      minWidth={64}
+                      maxWidth={140}
+                      onResize={(width) => resizeColumn("method", width)}
+                    />
+                    <ResizableColumnHeader
+                      label="Categoria"
+                      width={columnWidths.category}
+                      minWidth={80}
+                      maxWidth={220}
+                      onResize={(width) => resizeColumn("category", width)}
+                    />
+                    <ResizableColumnHeader
+                      label="Conta"
+                      width={columnWidths.account}
+                      minWidth={88}
+                      maxWidth={240}
+                      onResize={(width) => resizeColumn("account", width)}
+                    />
+                    <ResizableColumnHeader
+                      label="Valor"
+                      width={columnWidths.amount}
+                      minWidth={72}
+                      maxWidth={160}
+                      align="right"
+                      onResize={(width) => resizeColumn("amount", width)}
+                    />
+                    <ResizableColumnHeader
+                      label="Ações"
+                      width={columnWidths.actions}
+                      minWidth={56}
+                      maxWidth={120}
+                      align="right"
+                      onResize={(width) => resizeColumn("actions", width)}
+                    />
                   </tr>
                 </thead>
                 <tbody>
@@ -761,7 +854,7 @@ function DateGroup({
               year: "numeric",
             })}
           </td>
-          <td className="max-w-[10rem] px-2 py-3">
+          <td className="px-2 py-3">
             <button
               type="button"
               onClick={() => onOpenInvoice(invoice.account.id)}
@@ -770,7 +863,7 @@ function DateGroup({
               Fatura {invoice.account.name}
             </button>
           </td>
-          <td className="max-w-[7rem] px-2 py-3">
+          <td className="px-2 py-3">
             <span className="text-xs text-muted-foreground">—</span>
           </td>
           <td className="px-2 py-3">
@@ -850,7 +943,7 @@ function DateGroup({
                 year: "numeric",
               })}
             </td>
-            <td className="max-w-[10rem] px-2 py-3">
+            <td className="px-2 py-3">
               <button
                 type="button"
                 onClick={() => onEdit(tx)}
@@ -873,7 +966,7 @@ function DateGroup({
                 </div>
               </button>
             </td>
-            <td className="max-w-[7rem] px-2 py-3">
+            <td className="px-2 py-3">
               {parsed.contact ? (
                 <span className="block truncate text-sm font-medium" title={parsed.contact}>
                   {parsed.contact}
