@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { isPreviousImportedInstallment } from "@/lib/invoice-import";
 import { requireUser } from "@/lib/auth";
 import {
   accountSchema,
@@ -335,7 +336,7 @@ export async function syncCashBalancesFromTransactions(options?: {
         .eq("type", "credit"),
       supabase
         .from("transactions")
-        .select("account_id, type, amount, is_paid, description")
+        .select("account_id, type, amount, is_paid, description, notes")
         .eq("user_id", user.id)
         .eq("is_paid", true)
         .in("type", ["income", "expense", "transfer"]),
@@ -361,7 +362,10 @@ export async function syncCashBalancesFromTransactions(options?: {
       const amount = Number(tx.amount);
 
       if (creditIds.has(tx.account_id)) {
-        if (tx.type === "expense") {
+        if (
+          tx.type === "expense" &&
+          !isPreviousImportedInstallment(tx.notes)
+        ) {
           paidCreditExpenses += amount;
         }
         continue;

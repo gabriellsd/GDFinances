@@ -1063,15 +1063,25 @@ export async function getDashboardStats(options?: {
     .filter((account) => account.type !== "credit")
     .reduce((sum, account) => sum + Number(account.current_balance), 0);
 
-  // Mesmas fórmulas da página Transações.
+  const creditAccountIds = new Set(
+    accounts
+      .filter((account) => account.type === "credit")
+      .map((account) => account.id)
+  );
+
+  const countsAsSpent = (
+    tx: RecurringExpandableTransaction
+  ) =>
+    tx.type === "expense" &&
+    !isPreviousImportedInstallment(tx.notes) &&
+    !(creditAccountIds.has(tx.account_id) && !tx.is_paid);
+
   const income = monthTx
     .filter((tx) => tx.type === "income")
     .reduce((sum, tx) => sum + Number(tx.amount), 0);
 
   const expense = monthTx
-    .filter(
-      (tx) => tx.type === "expense" && !isPreviousImportedInstallment(tx.notes)
-    )
+    .filter(countsAsSpent)
     .reduce((sum, tx) => sum + Number(tx.amount), 0);
 
   const pendingIncome = monthTx
@@ -1084,17 +1094,12 @@ export async function getDashboardStats(options?: {
 
   const projectedBalance = totalBalance + pendingIncome - pendingExpense;
 
-  const creditAccountIds = new Set(
-    accounts
-      .filter((account) => account.type === "credit")
-      .map((account) => account.id)
-  );
-
   const creditCardDebt = monthTx
     .filter(
       (tx) =>
         tx.type === "expense" &&
         !tx.is_paid &&
+        !isPreviousImportedInstallment(tx.notes) &&
         creditAccountIds.has(tx.account_id)
     )
     .reduce((sum, tx) => sum + Number(tx.amount), 0);
@@ -1114,7 +1119,7 @@ export async function getDashboardStats(options?: {
 
     for (const tx of monthTx) {
       if (tx.type !== type) continue;
-      if (type === "expense" && isPreviousImportedInstallment(tx.notes)) continue;
+      if (type === "expense" && !countsAsSpent(tx)) continue;
       const raw = tx as RecurringExpandableTransaction & {
         categories?:
           | { id?: string; name?: string; color?: string }
