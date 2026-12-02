@@ -7,21 +7,18 @@ const BANK_TAIL =
 const REDUNDANT_SUFFIX = /\s*\((transfer[eê]ncia\s+(enviada|recebida)|pix)\)\s*$/i;
 const PAYMENT_IN_TEXT =
   /\b(pelo\s+pix|via\s+pix|com\s+pix|no\s+pix|pelo\s+d[eé]bito|via\s+d[eé]bito|pelo\s+cr[eé]dito|via\s+cr[eé]dito|pelo\s+boleto|via\s+ted|via\s+doc)\b/gi;
-const SENT_ACTION = /\b(enviada|enviado|pagamento|compra|sa[ií]da)\b/i;
-const RECEIVED_ACTION = /\b(recebida|recebido|dep[oó]sito|entrada)\b/i;
 
 export type ParsedTransactionDescription = {
   label: string;
   contact: string | null;
-  contactRole: "destinatario" | "remetente" | null;
 };
 
-/** Separa a descrição da pessoa (destinatário/remetente). */
+/** Separa a descrição da instituição/pessoa. */
 export function splitTransactionDescription(
   description: string | null | undefined
 ): ParsedTransactionDescription {
   const raw = (description ?? "").replace(/\s+/g, " ").trim();
-  if (!raw) return { label: "", contact: null, contactRole: null };
+  if (!raw) return { label: "", contact: null };
 
   const withoutSuffix = raw.replace(REDUNDANT_SUFFIX, "").trim();
   const parts = withoutSuffix
@@ -30,7 +27,7 @@ export function splitTransactionDescription(
     .filter(Boolean);
 
   if (parts.length === 0) {
-    return { label: "", contact: null, contactRole: null };
+    return { label: "", contact: null };
   }
 
   const label =
@@ -40,7 +37,7 @@ export function splitTransactionDescription(
       .trim() || withoutSuffix;
 
   if (parts.length === 1) {
-    return { label, contact: null, contactRole: contactRoleFor(label) };
+    return { label, contact: null };
   }
 
   let contact: string | null = null;
@@ -54,11 +51,7 @@ export function splitTransactionDescription(
     break;
   }
 
-  return {
-    label,
-    contact,
-    contactRole: contact ? contactRoleFor(label) : null,
-  };
+  return { label, contact };
 }
 
 /** Versão limpa para guardar/importar: ação + contato, sem dados bancários. */
@@ -82,12 +75,5 @@ export function inferPaymentMethodFromDescription(
   if (/\bd[eé]bito\b/.test(text)) return "debit";
   if (/\bcr[eé]dito\b/.test(text)) return "credit";
   if (/\bdinheiro\b|\bcash\b/.test(text)) return "cash";
-  return null;
-}
-
-function contactRoleFor(label: string): "destinatario" | "remetente" | null {
-  if (RECEIVED_ACTION.test(label)) return "remetente";
-  if (SENT_ACTION.test(label)) return "destinatario";
-  if (/^transfer/i.test(label)) return "destinatario";
   return null;
 }
