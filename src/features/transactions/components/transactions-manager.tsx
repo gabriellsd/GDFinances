@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  Loader2,
   Filter,
   MoreVertical,
   Pencil,
@@ -35,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { formatCurrency, formatDate } from "@/utils/format";
 import { cn } from "@/lib/utils";
+import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
 import { financeMonthLabel, useUIStore } from "@/store/ui-store";
 import {
   expandRecurringForMonth,
@@ -92,7 +94,7 @@ export function TransactionsManager({
   void _categories;
   const router = useRouter();
   const openCreate = useUIStore((s) => s.openCreate);
-  const financeMonth = useUIStore((s) => s.financeMonth);
+  const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
   const shiftFinanceMonth = useUIStore((s) => s.shiftFinanceMonth);
   const [pending, startTransition] = useTransition();
   const [pendingDelete, setPendingDelete] =
@@ -505,6 +507,14 @@ export function TransactionsManager({
         : filter === "expense"
           ? "Despesas"
           : "Pendentes";
+
+  if (!monthReady) {
+    return (
+      <div className="flex min-h-40 items-center justify-center text-muted-foreground">
+        <Loader2 className="h-5 w-5 animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

@@ -39,6 +39,7 @@ import { accountTypeLabels, ACCOUNT_COLORS } from "@/lib/labels";
 import { BANK_OPTIONS, getBankBrandColor } from "@/lib/banks";
 import { cn } from "@/lib/utils";
 import { expandRecurringForMonth } from "@/lib/recurring-transactions";
+import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
 import { useUIStore } from "@/store/ui-store";
 import {
   createAccount,
@@ -77,7 +78,7 @@ export function AccountsManager({
 }) {
   const router = useRouter();
   const openCreateExpense = useUIStore((s) => s.openCreate);
-  const financeMonth = useUIStore((s) => s.financeMonth);
+  const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<AccountWithCredit | null>(null);
   const [form, setForm] = useState<AccountInput>(emptyForm);
@@ -217,6 +218,14 @@ export function AccountsManager({
       setPendingDelete(null);
       router.refresh();
     });
+  }
+
+  if (!monthReady) {
+    return (
+      <div className="flex min-h-40 items-center justify-center text-muted-foreground">
+        <Loader2 className="h-5 w-5 animate-spin" />
+      </div>
+    );
   }
 
   return (

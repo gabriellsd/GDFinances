@@ -9,6 +9,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
 import {
   financeMonthLabel,
   MONTH_LABELS,
@@ -35,7 +36,7 @@ function buildMonthOptions(centerYear: number, centerMonth: number) {
 export function AppHeader() {
   const { theme, setTheme, resolvedTheme } = useTheme();
   const setMobileNavOpen = useUIStore((s) => s.setMobileNavOpen);
-  const financeMonth = useUIStore((s) => s.financeMonth);
+  const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
   const setFinanceMonth = useUIStore((s) => s.setFinanceMonth);
   const shiftFinanceMonth = useUIStore((s) => s.shiftFinanceMonth);
 
@@ -74,7 +75,7 @@ export function AppHeader() {
               type="button"
               className="inline-flex min-w-[120px] items-center justify-center gap-1.5 rounded-full border border-border bg-card px-4 py-1.5 text-sm font-medium capitalize text-foreground shadow-soft transition hover:bg-secondary"
             >
-              {label}
+              <span className={monthReady ? undefined : "invisible"}>{label}</span>
               <ChevronDown className="h-4 w-4 text-muted-foreground" />
             </button>
           </DropdownMenuTrigger>

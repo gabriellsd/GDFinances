@@ -1,5 +1,12 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import {
+  currentFinanceMonth,
+  type FinanceMonth,
+  writeFinanceMonthCookie,
+} from "@/lib/finance-month";
+
+export type { FinanceMonth };
 
 export type CreateIntent =
   | "income"
@@ -7,16 +14,6 @@ export type CreateIntent =
   | "account"
   | "category"
   | null;
-
-type FinanceMonth = {
-  year: number;
-  month: number; // 0-11
-};
-
-function currentFinanceMonth(): FinanceMonth {
-  const now = new Date();
-  return { year: now.getFullYear(), month: now.getMonth() };
-}
 
 interface UIState {
   sidebarCollapsed: boolean;
@@ -49,16 +46,20 @@ export const useUIStore = create<UIState>()(
       setCommandOpen: (value) => set({ commandOpen: value }),
       openCreate: (intent) => set({ createIntent: intent }),
       closeCreate: () => set({ createIntent: null }),
-      setFinanceMonth: (year, month) => set({ financeMonth: { year, month } }),
+      setFinanceMonth: (year, month) => {
+        const financeMonth = { year, month };
+        writeFinanceMonthCookie(financeMonth);
+        set({ financeMonth });
+      },
       shiftFinanceMonth: (delta) =>
         set((state) => {
           const date = new Date(state.financeMonth.year, state.financeMonth.month + delta, 1);
-          return {
-            financeMonth: {
-              year: date.getFullYear(),
-              month: date.getMonth(),
-            },
+          const financeMonth = {
+            year: date.getFullYear(),
+            month: date.getMonth(),
           };
+          writeFinanceMonthCookie(financeMonth);
+          return { financeMonth };
         }),
     }),
     {
@@ -67,6 +68,9 @@ export const useUIStore = create<UIState>()(
         sidebarCollapsed: state.sidebarCollapsed,
         financeMonth: state.financeMonth,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (state?.financeMonth) writeFinanceMonthCookie(state.financeMonth);
+      },
     }
   )
 );

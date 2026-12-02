@@ -42,7 +42,7 @@ import { ACCOUNT_COLORS } from "@/lib/labels";
 import { BANK_OPTIONS, getBankBrandColor } from "@/lib/banks";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/utils/format";
-import { useUIStore } from "@/store/ui-store";
+import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
 import {
   createAccount,
   deleteAccount,
@@ -268,7 +268,7 @@ export function CardsManager({
   transactions?: TransactionWithRelations[];
 }) {
   const router = useRouter();
-  const financeMonth = useUIStore((s) => s.financeMonth);
+  const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
   const [filter, setFilter] = useState<InvoiceFilter>("open");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<AccountWithCredit | null>(null);
@@ -441,6 +441,14 @@ export function CardsManager({
       setPendingDelete(null);
       router.refresh();
     });
+  }
+
+  if (!monthReady) {
+    return (
+      <div className="flex min-h-40 items-center justify-center text-muted-foreground">
+        <Loader2 className="h-5 w-5 animate-spin" />
+      </div>
+    );
   }
 
   return (
