@@ -56,10 +56,6 @@ interface UIState {
   closeCreate: () => void;
   setFinanceMonth: (year: number, month: number) => void;
   shiftFinanceMonth: (delta: number) => void;
-  setTransactionColumnWidth: (
-    key: TransactionColumnKey,
-    width: number
-  ) => void;
 }
 
 export const useUIStore = create<UIState>()(
@@ -93,13 +89,6 @@ export const useUIStore = create<UIState>()(
           writeFinanceMonthCookie(financeMonth);
           return { financeMonth };
         }),
-      setTransactionColumnWidth: (key, width) =>
-        set((state) => ({
-          transactionColumnWidths: {
-            ...state.transactionColumnWidths,
-            [key]: width,
-          },
-        })),
     }),
     {
       name: "gdfinances-ui",

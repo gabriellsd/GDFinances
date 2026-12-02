@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
@@ -35,11 +35,7 @@ import {
 import { formatCurrency, formatDate } from "@/utils/format";
 import { cn } from "@/lib/utils";
 import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
-import {
-  type TransactionColumnKey,
-  useUIStore,
-} from "@/store/ui-store";
-import { ResizableColumnHeader } from "@/features/transactions/components/resizable-column-header";
+import { useUIStore } from "@/store/ui-store";
 import {
   expandRecurringForMonth,
   isProjectedTransactionId,
@@ -98,70 +94,19 @@ export function TransactionsManager({
   void _categories;
   const router = useRouter();
   const openCreate = useUIStore((s) => s.openCreate);
-  const storedColumnWidths = useUIStore((s) => s.transactionColumnWidths);
-  const setTransactionColumnWidth = useUIStore(
-    (s) => s.setTransactionColumnWidth
-  );
-  const [columnWidths, setColumnWidths] = useState(storedColumnWidths);
-  const columnWidthsRef = useRef(columnWidths);
-  const tableRef = useRef<HTMLTableElement>(null);
+  const columnWidths = useUIStore((s) => s.transactionColumnWidths);
   const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
 
-  useEffect(() => {
-    setColumnWidths(storedColumnWidths);
-    columnWidthsRef.current = storedColumnWidths;
-  }, [storedColumnWidths]);
-
-  useEffect(() => {
-    columnWidthsRef.current = columnWidths;
-  }, [columnWidths]);
-
-  const columnOrder: TransactionColumnKey[] = [
-    "status",
-    "date",
-    "description",
-    "institution",
-    "method",
-    "category",
-    "account",
-    "amount",
-    "actions",
-  ];
-
-  function applyColumnWidth(key: TransactionColumnKey, width: number) {
-    const next = { ...columnWidthsRef.current, [key]: width };
-    columnWidthsRef.current = next;
-
-    const table = tableRef.current;
-    if (table) {
-      const index = columnOrder.indexOf(key);
-      const col = table.querySelectorAll("col")[index] as
-        | HTMLTableColElement
-        | undefined;
-      if (col) col.style.width = `${width}px`;
-      const total = columnOrder.reduce(
-        (sum, columnKey) => sum + next[columnKey],
-        0
-      );
-      table.style.width = `${total}px`;
-      table.style.minWidth = `${total}px`;
-    }
-  }
-
-  function resizeColumnLive(key: TransactionColumnKey, width: number) {
-    applyColumnWidth(key, width);
-  }
-
-  function resizeColumnEnd(key: TransactionColumnKey, width: number) {
-    applyColumnWidth(key, width);
-    setColumnWidths(columnWidthsRef.current);
-    setTransactionColumnWidth(key, width);
-  }
-
-  const tableMinWidth = columnOrder.reduce(
-    (sum, key) => sum + columnWidths[key],
-    0
-  );
+  const tableMinWidth =
+    columnWidths.status +
+    columnWidths.date +
+    columnWidths.description +
+    columnWidths.institution +
+    columnWidths.method +
+    columnWidths.category +
+    columnWidths.account +
+    columnWidths.amount +
+    columnWidths.actions;
   const [pending, startTransition] = useTransition();
   const [pendingDelete, setPendingDelete] =
     useState<TransactionWithRelations | null>(null);
@@ -678,7 +623,6 @@ export function TransactionsManager({
           ) : (
             <div className="overflow-x-auto">
               <table
-                ref={tableRef}
                 className="table-fixed text-sm"
                 style={{ width: tableMinWidth, minWidth: tableMinWidth }}
               >
@@ -695,90 +639,15 @@ export function TransactionsManager({
                 </colgroup>
                 <thead>
                   <tr className="border-b border-border/70 bg-secondary/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <ResizableColumnHeader
-                      label="Situação"
-                      width={columnWidths.status}
-                      minWidth={40}
-                      maxWidth={80}
-                      onResize={(width) => resizeColumnLive("status", width)}
-                      onResizeEnd={(width) => resizeColumnEnd("status", width)}
-                    />
-                    <ResizableColumnHeader
-                      label="Data"
-                      width={columnWidths.date}
-                      minWidth={72}
-                      maxWidth={140}
-                      onResize={(width) => resizeColumnLive("date", width)}
-                      onResizeEnd={(width) => resizeColumnEnd("date", width)}
-                    />
-                    <ResizableColumnHeader
-                      label="Descrição"
-                      width={columnWidths.description}
-                      minWidth={96}
-                      maxWidth={360}
-                      onResize={(width) =>
-                        resizeColumnLive("description", width)
-                      }
-                      onResizeEnd={(width) =>
-                        resizeColumnEnd("description", width)
-                      }
-                    />
-                    <ResizableColumnHeader
-                      label="Instituição"
-                      width={columnWidths.institution}
-                      minWidth={80}
-                      maxWidth={280}
-                      onResize={(width) =>
-                        resizeColumnLive("institution", width)
-                      }
-                      onResizeEnd={(width) =>
-                        resizeColumnEnd("institution", width)
-                      }
-                    />
-                    <ResizableColumnHeader
-                      label="Forma"
-                      width={columnWidths.method}
-                      minWidth={64}
-                      maxWidth={140}
-                      onResize={(width) => resizeColumnLive("method", width)}
-                      onResizeEnd={(width) => resizeColumnEnd("method", width)}
-                    />
-                    <ResizableColumnHeader
-                      label="Categoria"
-                      width={columnWidths.category}
-                      minWidth={80}
-                      maxWidth={220}
-                      onResize={(width) => resizeColumnLive("category", width)}
-                      onResizeEnd={(width) =>
-                        resizeColumnEnd("category", width)
-                      }
-                    />
-                    <ResizableColumnHeader
-                      label="Conta"
-                      width={columnWidths.account}
-                      minWidth={88}
-                      maxWidth={240}
-                      onResize={(width) => resizeColumnLive("account", width)}
-                      onResizeEnd={(width) => resizeColumnEnd("account", width)}
-                    />
-                    <ResizableColumnHeader
-                      label="Valor"
-                      width={columnWidths.amount}
-                      minWidth={72}
-                      maxWidth={160}
-                      align="right"
-                      onResize={(width) => resizeColumnLive("amount", width)}
-                      onResizeEnd={(width) => resizeColumnEnd("amount", width)}
-                    />
-                    <ResizableColumnHeader
-                      label="Ações"
-                      width={columnWidths.actions}
-                      minWidth={56}
-                      maxWidth={120}
-                      align="right"
-                      onResize={(width) => resizeColumnLive("actions", width)}
-                      onResizeEnd={(width) => resizeColumnEnd("actions", width)}
-                    />
+                    <th className="px-2 py-3 font-medium">Situação</th>
+                    <th className="px-2 py-3 font-medium">Data</th>
+                    <th className="px-2 py-3 font-medium">Descrição</th>
+                    <th className="px-2 py-3 font-medium">Instituição</th>
+                    <th className="px-2 py-3 font-medium">Forma</th>
+                    <th className="px-2 py-3 font-medium">Categoria</th>
+                    <th className="px-2 py-3 font-medium">Conta</th>
+                    <th className="px-2 py-3 text-right font-medium">Valor</th>
+                    <th className="px-2 py-3 text-right font-medium">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
