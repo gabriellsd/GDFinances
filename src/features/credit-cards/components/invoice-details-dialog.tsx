@@ -42,12 +42,12 @@ export function InvoiceDetailsDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+      <DialogContent className="flex max-h-[calc(100vh-2rem)] w-[min(920px,calc(100vw-2rem))] max-w-none flex-col overflow-hidden sm:max-w-none">
         <DialogHeader>
           <DialogTitle>Fatura · {accountName}</DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <p className="text-sm text-muted-foreground">{cycleLabel}</p>
@@ -69,14 +69,14 @@ export function InvoiceDetailsDialog({
               Nenhum lançamento nesta fatura.
             </p>
           ) : (
-            <ul className="max-h-80 divide-y divide-border overflow-y-auto rounded-xl border border-border">
+            <ul className="min-h-[52vh] flex-1 divide-y divide-border overflow-y-auto rounded-xl border border-border">
               {lines.map((line) => (
                 <li
                   key={line.id}
-                  className="flex items-start justify-between gap-3 px-3 py-2.5 text-sm"
+                  className="flex items-start justify-between gap-4 px-4 py-3 text-sm"
                 >
                   <div className="min-w-0">
-                    <p className="truncate font-medium">{line.description}</p>
+                    <p className="font-medium leading-snug">{line.description}</p>
                     <p className="text-xs text-muted-foreground">
                       {formatInvoiceDate(line.date)}
                       {line.category ? ` · ${line.category}` : ""}
