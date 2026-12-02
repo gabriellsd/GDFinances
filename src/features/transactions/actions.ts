@@ -1069,12 +1069,8 @@ export async function getDashboardStats(options?: {
       .map((account) => account.id)
   );
 
-  const countsAsSpent = (
-    tx: RecurringExpandableTransaction
-  ) =>
-    tx.type === "expense" &&
-    !isPreviousImportedInstallment(tx.notes) &&
-    !(creditAccountIds.has(tx.account_id) && !tx.is_paid);
+  const countsAsSpent = (tx: RecurringExpandableTransaction) =>
+    tx.type === "expense" && !isPreviousImportedInstallment(tx.notes);
 
   const income = monthTx
     .filter((tx) => tx.type === "income")

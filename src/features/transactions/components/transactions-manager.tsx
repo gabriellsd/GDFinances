@@ -219,7 +219,7 @@ export function TransactionsManager({
         (tx) => tx.type === "expense" && !creditAccountIds.has(tx.account_id)
       )
       .reduce((sum, tx) => sum + Number(tx.amount), 0) +
-      invoiceRows.reduce((sum, row) => sum + row.paidTotal, 0);
+      invoiceRows.reduce((sum, row) => sum + row.total, 0);
     const pendingIncome = monthTransactions
       .filter((tx) => tx.type === "income" && !tx.is_paid)
       .reduce((sum, tx) => sum + Number(tx.amount), 0);
@@ -548,7 +548,7 @@ export function TransactionsManager({
                     const dayExpense = rows
                       .filter((tx) => tx.type === "expense" && tx.is_paid)
                       .reduce((sum, tx) => sum + Number(tx.amount), 0) +
-                      invoices.reduce((sum, row) => sum + row.paidTotal, 0);
+                      invoices.reduce((sum, row) => sum + row.total, 0);
                     const dayNet = dayIncome - dayExpense;
 
                     return (
