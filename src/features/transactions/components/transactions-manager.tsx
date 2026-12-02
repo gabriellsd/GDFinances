@@ -651,7 +651,7 @@ export function TransactionsManager({
                     <th className="px-4 py-3 font-medium">Situação</th>
                     <th className="px-3 py-3 font-medium">Data</th>
                     <th className="px-3 py-3 font-medium">Descrição</th>
-                    <th className="px-3 py-3 font-medium">Contato</th>
+                    <th className="px-3 py-3 font-medium">Instituição</th>
                     <th className="px-3 py-3 font-medium">Forma</th>
                     <th className="px-3 py-3 font-medium">Categoria</th>
                     <th className="px-3 py-3 font-medium">Conta</th>
@@ -858,13 +858,6 @@ function DateGroup({
           category?.name ||
           (positive ? "Receita" : "Despesa");
         const method = tx.payment_method as PaymentMethod | null;
-        const contactHint =
-          parsed.contactRole === "remetente"
-            ? "Remetente"
-            : parsed.contactRole === "destinatario"
-              ? "Destinatário"
-              : null;
-
         return (
           <tr
             key={tx.id}
@@ -917,14 +910,9 @@ function DateGroup({
             </td>
             <td className="px-3 py-3">
               {parsed.contact ? (
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{parsed.contact}</p>
-                  {contactHint ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      {contactHint}
-                    </p>
-                  ) : null}
-                </div>
+                <span className="truncate text-sm font-medium">
+                  {parsed.contact}
+                </span>
               ) : (
                 <span className="text-xs text-muted-foreground">—</span>
               )}
