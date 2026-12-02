@@ -645,18 +645,18 @@ export function TransactionsManager({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[920px] table-fixed text-sm">
+              <table className="w-full min-w-[860px] table-fixed text-sm">
                 <thead>
                   <tr className="border-b border-border/70 bg-secondary/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <th className="w-14 px-4 py-3 font-medium">Situação</th>
-                    <th className="w-28 px-3 py-3 font-medium">Data</th>
-                    <th className="px-3 py-3 font-medium">Descrição</th>
-                    <th className="w-40 px-3 py-3 font-medium">Instituição</th>
-                    <th className="w-24 px-3 py-3 font-medium">Forma</th>
-                    <th className="w-36 px-3 py-3 font-medium">Categoria</th>
-                    <th className="w-40 px-3 py-3 font-medium">Conta</th>
-                    <th className="w-28 px-3 py-3 text-right font-medium">Valor</th>
-                    <th className="w-20 px-4 py-3 text-right font-medium">Ações</th>
+                    <th className="w-12 px-3 py-3 font-medium">Situação</th>
+                    <th className="w-24 px-2 py-3 font-medium">Data</th>
+                    <th className="px-2 py-3 font-medium">Descrição</th>
+                    <th className="w-28 px-2 py-3 font-medium">Instituição</th>
+                    <th className="w-20 px-2 py-3 font-medium">Forma</th>
+                    <th className="w-28 px-2 py-3 font-medium">Categoria</th>
+                    <th className="w-28 px-2 py-3 font-medium">Conta</th>
+                    <th className="w-24 px-2 py-3 text-right font-medium">Valor</th>
+                    <th className="w-16 px-2 py-3 text-right font-medium">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -805,19 +805,19 @@ function DateGroup({
               Fatura {invoice.account.name}
             </button>
           </td>
-          <td className="max-w-[10rem] px-3 py-3">
+          <td className="max-w-[7rem] px-2 py-3">
             <span className="text-xs text-muted-foreground">—</span>
           </td>
-          <td className="px-3 py-3">
-            <span className="inline-flex rounded-full bg-secondary px-2.5 py-1 text-xs font-medium">
+          <td className="px-2 py-3">
+            <span className="inline-flex rounded-full bg-secondary px-2 py-1 text-xs font-medium">
               {paymentMethodLabels.credit}
             </span>
           </td>
-          <td className="px-3 py-3">
+          <td className="px-2 py-3">
             <span className="text-xs text-muted-foreground">Fatura</span>
           </td>
-          <td className="px-3 py-3">
-            <span className="inline-flex items-center gap-2 text-sm">
+          <td className="px-2 py-3">
+            <span className="inline-flex max-w-full items-center gap-2 text-sm">
               <BankIcon
                 bank={invoice.account.icon}
                 bankName={invoice.account.bank_name}
@@ -827,7 +827,7 @@ function DateGroup({
               <span className="truncate">{invoice.account.name}</span>
             </span>
           </td>
-          <td className="px-3 py-3 text-right">
+          <td className="px-2 py-3 text-right">
             <button type="button" onClick={() => onOpenInvoice(invoice.account.id)}>
               <MoneyAmount
                 value={invoice.total}
@@ -908,7 +908,7 @@ function DateGroup({
                 </div>
               </button>
             </td>
-            <td className="max-w-[10rem] px-3 py-3">
+            <td className="max-w-[7rem] px-2 py-3">
               {parsed.contact ? (
                 <span className="block truncate text-sm font-medium" title={parsed.contact}>
                   {parsed.contact}
@@ -917,31 +917,31 @@ function DateGroup({
                 <span className="text-xs text-muted-foreground">—</span>
               )}
             </td>
-            <td className="px-3 py-3">
+            <td className="px-2 py-3">
               {method ? (
-                <span className="inline-flex rounded-full bg-secondary px-2.5 py-1 text-xs font-medium">
+                <span className="inline-flex rounded-full bg-secondary px-2 py-1 text-xs font-medium">
                   {paymentMethodLabels[method]}
                 </span>
               ) : (
                 <span className="text-xs text-muted-foreground">—</span>
               )}
             </td>
-            <td className="px-3 py-3">
+            <td className="px-2 py-3">
               {category?.name ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-2.5 py-1 text-xs font-medium">
+                <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-secondary px-2 py-1 text-xs font-medium">
                   <span
-                    className="h-2 w-2 rounded-full"
+                    className="h-2 w-2 shrink-0 rounded-full"
                     style={{ backgroundColor: category.color ?? "#94a3b8" }}
                   />
-                  {category.name}
+                  <span className="truncate">{category.name}</span>
                 </span>
               ) : (
                 <span className="text-xs text-muted-foreground">—</span>
               )}
             </td>
-            <td className="px-3 py-3">
+            <td className="px-2 py-3">
               {account?.name ? (
-                <span className="inline-flex items-center gap-2 text-sm">
+                <span className="inline-flex max-w-full items-center gap-2 text-sm">
                   <BankIcon
                     bank={account.icon}
                     bankName={account.bank_name}
@@ -954,7 +954,7 @@ function DateGroup({
                 <span className="text-xs text-muted-foreground">—</span>
               )}
             </td>
-            <td className="px-3 py-3 text-right">
+            <td className="px-2 py-3 text-right">
               <MoneyAmount
                 value={Number(tx.amount)}
                 tone={positive ? "income" : "expense"}
