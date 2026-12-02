@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 
 export function ResizableColumnHeader({
@@ -11,6 +11,7 @@ export function ResizableColumnHeader({
   align = "left",
   className,
   onResize,
+  onResizeEnd,
 }: {
   label: string;
   width: number;
@@ -19,49 +20,79 @@ export function ResizableColumnHeader({
   align?: "left" | "right";
   className?: string;
   onResize: (width: number) => void;
+  onResizeEnd?: (width: number) => void;
 }) {
-  const startX = useRef(0);
-  const startWidth = useRef(width);
+  const thRef = useRef<HTMLTableCellElement>(null);
+  const startXRef = useRef(0);
+  const startWidthRef = useRef(width);
+  const latestWidthRef = useRef(width);
+  const draggingRef = useRef(false);
   const [dragging, setDragging] = useState(false);
-
-  const onPointerMove = useCallback(
-    (event: PointerEvent) => {
-      const delta = event.clientX - startX.current;
-      const next = Math.min(
-        maxWidth,
-        Math.max(minWidth, Math.round(startWidth.current + delta))
-      );
-      onResize(next);
-    },
-    [maxWidth, minWidth, onResize]
-  );
-
-  const onPointerUp = useCallback(() => {
-    setDragging(false);
-    window.removeEventListener("pointermove", onPointerMove);
-    window.removeEventListener("pointerup", onPointerUp);
-  }, [onPointerMove]);
+  const [liveWidth, setLiveWidth] = useState(width);
 
   useEffect(() => {
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-    };
-  }, [onPointerMove, onPointerUp]);
+    if (!draggingRef.current) {
+      setLiveWidth(width);
+      latestWidthRef.current = width;
+    }
+  }, [width]);
+
+  function clamp(next: number) {
+    return Math.min(maxWidth, Math.max(minWidth, Math.round(next)));
+  }
+
+  function paintWidth(next: number) {
+    latestWidthRef.current = next;
+    const th = thRef.current;
+    if (th) {
+      th.style.width = `${next}px`;
+      th.style.minWidth = `${next}px`;
+      th.style.maxWidth = `${next}px`;
+    }
+    onResize(next);
+  }
 
   function startDrag(event: React.PointerEvent<HTMLSpanElement>) {
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    startX.current = event.clientX;
-    startWidth.current = width;
+
+    event.currentTarget.setPointerCapture(event.pointerId);
+    draggingRef.current = true;
+    startXRef.current = event.clientX;
+    startWidthRef.current = latestWidthRef.current;
     setDragging(true);
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  }
+
+  function moveDrag(event: React.PointerEvent<HTMLSpanElement>) {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    const delta = event.clientX - startXRef.current;
+    paintWidth(clamp(startWidthRef.current + delta));
+  }
+
+  function endDrag(event: React.PointerEvent<HTMLSpanElement>) {
+    if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+    event.currentTarget.releasePointerCapture(event.pointerId);
+
+    const next = latestWidthRef.current;
+    draggingRef.current = false;
+    setLiveWidth(next);
+    setDragging(false);
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    onResizeEnd?.(next);
   }
 
   return (
     <th
-      style={{ width, minWidth: width, maxWidth: width }}
+      ref={thRef}
+      style={{
+        width: liveWidth,
+        minWidth: liveWidth,
+        maxWidth: liveWidth,
+      }}
       className={cn(
         "relative select-none px-2 py-3 font-medium",
         align === "right" && "text-right",
@@ -74,9 +105,13 @@ export function ResizableColumnHeader({
         aria-orientation="vertical"
         aria-label={`Redimensionar coluna ${label}`}
         onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
         className={cn(
-          "absolute inset-y-0 right-0 z-10 w-3 cursor-col-resize touch-none",
-          "after:absolute after:inset-y-2 after:right-1 after:w-px after:bg-border/80",
+          "absolute inset-y-0 -right-1 z-10 w-4 cursor-col-resize touch-none",
+          "after:absolute after:inset-y-1 after:right-1.5 after:w-0.5 after:rounded-full after:bg-border",
+          "hover:after:bg-primary/70",
           dragging && "after:bg-primary"
         )}
       />
