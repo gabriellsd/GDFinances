@@ -45,22 +45,22 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       signed: false,
     },
     {
-      label: "Cartão de crédito",
-      value: stats.creditCardMonth,
-      href: "/cards",
-      icon: CreditCard,
-      iconWrap:
-        "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
-      amountTone: "expense" as const,
-      signed: false,
-    },
-    {
       label: "Despesas",
       value: stats.expense,
       href: "/transactions?tipo=despesas",
       icon: ArrowDownRight,
       iconWrap:
         "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
+      amountTone: "expense" as const,
+      signed: false,
+    },
+    {
+      label: "Cartão de crédito",
+      value: stats.creditCardMonth,
+      href: "/cards",
+      icon: CreditCard,
+      iconWrap:
+        "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
       amountTone: "expense" as const,
       signed: false,
     },
