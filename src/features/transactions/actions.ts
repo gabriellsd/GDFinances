@@ -7,6 +7,7 @@ import {
   type TransactionInput,
 } from "@/lib/validations/finance";
 import { expandRecurringForMonth, type RecurringExpandableTransaction } from "@/lib/recurring-transactions";
+import { getDefaultPaymentMethod } from "@/lib/constants";
 import {
   expandInvoiceInstallments,
   isPreviousImportedInstallment,
@@ -392,6 +393,148 @@ export async function importCreditCardInvoice(input: {
         error instanceof Error ? error.message : "Erro ao importar a fatura",
     };
   }
+}
+
+export async function importBankStatement(input: {
+  accountId: string;
+  lines: {
+    date: string;
+    description: string;
+    amount: number;
+    type: "income" | "expense";
+  }[];
+}): Promise<ActionResult<{ inserted: number; skipped: number }>> {
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(input.accountId)) {
+      return { error: "Conta inválida" };
+    }
+
+    const lines = sanitizeBankStatementLines(input.lines);
+    if (lines.length === 0) {
+      return { error: "Nenhum lançamento para importar" };
+    }
+
+    const { supabase, user } = await requireUser();
+    const { data: account, error: accountError } = await supabase
+      .from("accounts")
+      .select("id, type")
+      .eq("id", input.accountId)
+      .eq("user_id", user.id)
+      .single();
+
+    if (accountError || !account || account.type === "credit") {
+      return { error: "Conta não encontrada" };
+    }
+
+    const { data: existing, error: existingError } = await supabase
+      .from("transactions")
+      .select("date, description, amount, type")
+      .eq("user_id", user.id)
+      .eq("account_id", account.id)
+      .in("type", ["income", "expense"]);
+
+    if (existingError) return { error: existingError.message };
+
+    const existingKeys = new Set(
+      (existing ?? []).map(
+        (row) =>
+          `${row.type}|${invoiceLineKey(row.date, row.description, Number(row.amount))}`
+      )
+    );
+
+    const fresh = lines.filter(
+      (line) =>
+        !existingKeys.has(
+          `${line.type}|${invoiceLineKey(line.date, line.description, line.amount)}`
+        )
+    );
+
+    if (fresh.length === 0) {
+      return { success: true, data: { inserted: 0, skipped: lines.length } };
+    }
+
+    const paymentMethod = getDefaultPaymentMethod(
+      account.type as "checking" | "savings" | "wallet" | "cash" | "investment" | "international"
+    );
+
+    const rows = fresh.map((line) => ({
+      user_id: user.id,
+      type: line.type,
+      amount: line.amount,
+      account_id: account.id,
+      category_id: null,
+      date: line.date,
+      description: line.description,
+      notes: "Importado do extrato",
+      payment_method: paymentMethod,
+      is_paid: true,
+      is_recurring: false,
+      installment_count: null,
+      installment_current: null,
+    }));
+
+    const { error } = await supabase.from("transactions").insert(rows);
+    if (error) return { error: error.message };
+
+    await syncCashBalancesFromTransactions();
+    await revalidateFinancePaths();
+    return {
+      success: true,
+      data: { inserted: fresh.length, skipped: lines.length - fresh.length },
+    };
+  } catch (error) {
+    return {
+      error:
+        error instanceof Error ? error.message : "Erro ao importar o extrato",
+    };
+  }
+}
+
+function sanitizeBankStatementLines(
+  lines: {
+    date: string;
+    description: string;
+    amount: number;
+    type: "income" | "expense";
+  }[]
+) {
+  const seen = new Set<string>();
+  const clean: {
+    date: string;
+    description: string;
+    amount: number;
+    type: "income" | "expense";
+  }[] = [];
+
+  for (const line of lines.slice(0, 400)) {
+    const type = line.type === "income" ? "income" : "expense";
+    const date = String(line.date ?? "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const [year, month, day] = date.split("-").map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day
+    ) {
+      continue;
+    }
+
+    const amount = Math.round(Number(line.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) continue;
+
+    const description = String(line.description ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 180) || "Lançamento";
+
+    const key = `${type}|${invoiceLineKey(date, description, amount)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push({ date, description, amount, type });
+  }
+
+  return clean;
 }
 
 function sanitizeInvoiceLines(

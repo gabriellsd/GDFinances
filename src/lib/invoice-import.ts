@@ -66,16 +66,44 @@ type RawLine = {
 const SKIP_DESCRIPTION =
   /^(pagamento(\s+de)?\s+fatura|pagto(\s+fatura)?|pagamento recebido|saldo(\s+(anterior|devedor))?|total da fatura|fatura anterior)\b/i;
 
+export type BankStatementLine = InvoiceLine & {
+  type: "income" | "expense";
+};
+
 export function parseInvoiceStatement(raw: string): InvoiceLine[] {
+  return toExpenses(parseRawStatement(raw)).slice(0, 400);
+}
+
+export function parseBankStatement(raw: string): BankStatementLine[] {
+  const seen = new Set<string>();
+  const result: BankStatementLine[] = [];
+
+  for (const line of parseRawStatement(raw)) {
+    if (line.amount === 0) continue;
+    if (SKIP_DESCRIPTION.test(line.description.trim())) continue;
+
+    const amount = roundMoney(Math.abs(line.amount));
+    if (amount <= 0 || amount > 10_000_000) continue;
+
+    const description = (line.description || "Lançamento").slice(0, 180);
+    const type: "income" | "expense" =
+      line.credit || line.amount > 0 ? "income" : "expense";
+    const key = `${line.date}|${type}|${description.toLowerCase()}|${amount.toFixed(2)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ date: line.date, description, amount, type });
+  }
+
+  return result.slice(0, 400);
+}
+
+function parseRawStatement(raw: string): RawLine[] {
   const text = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
   if (!text) return [];
 
-  const rawLines =
-    text.includes("<STMTTRN") || text.includes("<OFX")
-      ? parseOfx(text)
-      : parseTable(text);
-
-  return toExpenses(rawLines).slice(0, 400);
+  return text.includes("<STMTTRN") || text.includes("<OFX")
+    ? parseOfx(text)
+    : parseTable(text);
 }
 
 function toExpenses(lines: RawLine[]): InvoiceLine[] {

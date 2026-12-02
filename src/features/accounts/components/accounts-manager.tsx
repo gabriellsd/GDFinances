@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Upload,
   Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -46,6 +47,7 @@ import {
   deleteAccount,
   updateAccount,
 } from "@/features/accounts/actions";
+import { StatementImportDialog } from "@/features/accounts/components/statement-import-dialog";
 import type { TransactionWithRelations } from "@/features/transactions/actions";
 import type { AccountInput } from "@/lib/validations/finance";
 import type { AccountWithCredit } from "@/types";
@@ -85,6 +87,9 @@ export function AccountsManager({
   const [pending, startTransition] = useTransition();
   const [pendingDelete, setPendingDelete] =
     useState<AccountWithCredit | null>(null);
+  const [importTarget, setImportTarget] = useState<AccountWithCredit | null>(
+    null
+  );
 
   const cashAccounts = useMemo(
     () => accounts.filter((account) => account.type !== "credit"),
@@ -291,6 +296,10 @@ export function AccountsManager({
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
+                      <DropdownMenuItem onSelect={() => setImportTarget(account)}>
+                        <Upload className="h-4 w-4" />
+                        Importar extrato
+                      </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => openEdit(account)}>
                         <Pencil className="h-4 w-4" />
                         Editar
@@ -306,25 +315,36 @@ export function AccountsManager({
                   </DropdownMenu>
                 </div>
 
-                <div className="mt-6 space-y-4">
-                  <div>
-                    <p className="text-xs text-muted-foreground">Saldo atual</p>
+                <div className="mt-6 flex flex-1 flex-col justify-center gap-3">
+                  <div className="rounded-2xl bg-secondary/50 px-4 py-4">
+                    <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                      Saldo atual
+                    </p>
                     <MoneyAmount
                       value={current}
                       currency={account.currency}
                       tone="auto"
-                      className="text-xl tracking-tight"
+                      className="mt-1 text-2xl font-bold tracking-tight"
                     />
                   </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground">
-                      Saldo previsto
-                    </p>
+                  <div className="flex items-center justify-between gap-3 px-1">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                        Previsto
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">
+                        {projected === current
+                          ? "Sem pendências no mês"
+                          : projected > current
+                            ? "Com receitas em aberto"
+                            : "Com despesas em aberto"}
+                      </p>
+                    </div>
                     <MoneyAmount
                       value={projected}
                       currency={account.currency}
                       tone="auto"
-                      className="text-xl tracking-tight"
+                      className="text-base font-semibold tracking-tight"
                     />
                   </div>
                 </div>
@@ -527,6 +547,14 @@ export function AccountsManager({
         confirmLabel="Excluir conta"
         loading={pending}
         onConfirm={confirmDelete}
+      />
+
+      <StatementImportDialog
+        account={importTarget}
+        open={Boolean(importTarget)}
+        onOpenChange={(next) => {
+          if (!next) setImportTarget(null);
+        }}
       />
     </div>
   );
