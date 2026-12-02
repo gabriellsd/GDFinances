@@ -1,3 +1,5 @@
+import { shortenTransactionDescription } from "@/lib/transaction-description";
+
 export type InvoiceLine = {
   date: string;
   description: string;
@@ -85,7 +87,9 @@ export function parseBankStatement(raw: string): BankStatementLine[] {
     const amount = roundMoney(Math.abs(line.amount));
     if (amount <= 0 || amount > 10_000_000) continue;
 
-    const description = (line.description || "Lançamento").slice(0, 180);
+    const description =
+      shortenTransactionDescription(line.description || "Lançamento") ||
+      "Lançamento";
     const type: "income" | "expense" =
       line.credit || line.amount > 0 ? "income" : "expense";
     const key = `${line.date}|${type}|${description.toLowerCase()}|${amount.toFixed(2)}`;

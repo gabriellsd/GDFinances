@@ -58,6 +58,7 @@ import {
   toISODate,
   type InvoiceCycle,
 } from "@/lib/credit-invoice";
+import { shortenTransactionDescription } from "@/lib/transaction-description";
 import type { AccountWithCredit, Category } from "@/types";
 
 type DisplayTransaction = RecurringDisplay<TransactionWithRelations>;
@@ -841,7 +842,7 @@ function DateGroup({
         const category = tx.categories as CategoryRel;
         const account = tx.accounts as AccountRel;
         const title =
-          tx.description ||
+          shortenTransactionDescription(tx.description) ||
           category?.name ||
           (positive ? "Receita" : "Despesa");
 

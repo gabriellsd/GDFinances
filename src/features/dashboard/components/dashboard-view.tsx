@@ -11,6 +11,7 @@ import { BankIcon } from "@/components/shared/bank-icon";
 import { MoneyAmount } from "@/components/shared/money-amount";
 import { formatCurrency, formatDate } from "@/utils/format";
 import { CategoryDonutChart } from "@/features/dashboard/components/category-donut-chart";
+import { shortenTransactionDescription } from "@/lib/transaction-description";
 import { cn } from "@/lib/utils";
 
 type DashboardStats = Awaited<
@@ -213,7 +214,7 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
                     >
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium">
-                          {tx.description ||
+                          {shortenTransactionDescription(tx.description) ||
                             categoryName ||
                             (positive ? "Receita" : "Despesa")}
                         </p>
