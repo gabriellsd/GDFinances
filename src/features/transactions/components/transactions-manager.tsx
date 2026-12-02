@@ -7,8 +7,6 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   CircleAlert,
   Loader2,
   Filter,
@@ -37,7 +35,7 @@ import {
 import { formatCurrency, formatDate } from "@/utils/format";
 import { cn } from "@/lib/utils";
 import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
-import { financeMonthLabel, useUIStore } from "@/store/ui-store";
+import { useUIStore } from "@/store/ui-store";
 import {
   expandRecurringForMonth,
   isProjectedTransactionId,
@@ -97,7 +95,6 @@ export function TransactionsManager({
   const router = useRouter();
   const openCreate = useUIStore((s) => s.openCreate);
   const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
-  const shiftFinanceMonth = useUIStore((s) => s.shiftFinanceMonth);
   const [pending, startTransition] = useTransition();
   const [pendingDelete, setPendingDelete] =
     useState<TransactionWithRelations | null>(null);
@@ -110,12 +107,6 @@ export function TransactionsManager({
   const [search, setSearch] = useState("");
   const [showSearch, setShowSearch] = useState(false);
   const [invoiceAccountId, setInvoiceAccountId] = useState<string | null>(null);
-
-  const monthLabel = financeMonthLabel(
-    financeMonth.year,
-    financeMonth.month,
-    true
-  );
 
   const monthTransactions = useMemo(() => {
     return expandRecurringForMonth(
@@ -284,10 +275,6 @@ export function TransactionsManager({
     }
     return Array.from(groups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
   }, [filtered, invoiceRows]);
-
-  function shiftMonth(delta: number) {
-    shiftFinanceMonth(delta);
-  }
 
   function togglePaid(tx: DisplayTransaction) {
     if (tx.type === "transfer") return;
@@ -612,28 +599,6 @@ export function TransactionsManager({
         />
       ) : (
         <Card className="overflow-hidden border-border/70">
-          <div className="flex items-center justify-center gap-4 border-b border-border/70 px-4 py-3">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => shiftMonth(-1)}
-              aria-label="Mês anterior"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </Button>
-            <p className="min-w-[160px] text-center text-sm font-semibold">
-              {monthLabel}
-            </p>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => shiftMonth(1)}
-              aria-label="Próximo mês"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </Button>
-          </div>
-
           {filtered.length === 0 && invoiceRows.length === 0 ? (
             <div className="p-8">
               <EmptyState
