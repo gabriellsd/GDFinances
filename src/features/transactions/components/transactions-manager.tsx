@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
@@ -96,9 +96,6 @@ export function TransactionsManager({
   const openCreate = useUIStore((s) => s.openCreate);
   const columnWidths = useUIStore((s) => s.transactionColumnWidths);
   const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
-  const headerScrollRef = useRef<HTMLDivElement>(null);
-  const bodyScrollRef = useRef<HTMLDivElement>(null);
-  const syncingScrollRef = useRef(false);
 
   const tableMinWidth =
     columnWidths.status +
@@ -110,37 +107,6 @@ export function TransactionsManager({
     columnWidths.account +
     columnWidths.amount +
     columnWidths.actions;
-
-  const columnHeaders: Array<{
-    key: keyof typeof columnWidths;
-    label: string;
-    align?: "left" | "right";
-  }> = [
-    { key: "status", label: "Situação" },
-    { key: "date", label: "Data" },
-    { key: "description", label: "Descrição" },
-    { key: "institution", label: "Instituição" },
-    { key: "method", label: "Forma" },
-    { key: "category", label: "Categoria" },
-    { key: "account", label: "Conta" },
-    { key: "amount", label: "Valor", align: "right" },
-    { key: "actions", label: "Ações", align: "right" },
-  ];
-
-  function syncTableScroll(source: "header" | "body") {
-    if (syncingScrollRef.current) return;
-    const from =
-      source === "header" ? headerScrollRef.current : bodyScrollRef.current;
-    const to =
-      source === "header" ? bodyScrollRef.current : headerScrollRef.current;
-    if (!from || !to) return;
-    syncingScrollRef.current = true;
-    to.scrollLeft = from.scrollLeft;
-    requestAnimationFrame(() => {
-      syncingScrollRef.current = false;
-    });
-  }
-
   const [pending, startTransition] = useTransition();
   const [pendingDelete, setPendingDelete] =
     useState<TransactionWithRelations | null>(null);
@@ -555,13 +521,8 @@ export function TransactionsManager({
     accounts.length > 0 && (filtered.length > 0 || invoiceRows.length > 0);
 
   return (
-    <div className="space-y-6">
-      <div
-        className={cn(
-          "sticky top-16 z-30 space-y-4 bg-background/95 pb-4 backdrop-blur-xl",
-          !showTable && "border-b border-border/60"
-        )}
-      >
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden">
+      <div className="shrink-0 space-y-4">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <h1 className="text-3xl font-bold tracking-tight">Transações</h1>
           <div className="flex flex-wrap items-center gap-2">
@@ -649,34 +610,6 @@ export function TransactionsManager({
             );
           })}
         </div>
-
-        {showTable ? (
-          <div className="-mb-4 overflow-hidden rounded-t-2xl border border-b-0 border-border/70">
-            <div
-              ref={headerScrollRef}
-              onScroll={() => syncTableScroll("header")}
-              className="overflow-x-auto bg-secondary/40"
-            >
-              <div
-                className="flex text-left text-xs uppercase tracking-wide text-muted-foreground"
-                style={{ width: tableMinWidth, minWidth: tableMinWidth }}
-              >
-                {columnHeaders.map((column) => (
-                  <div
-                    key={column.key}
-                    className={cn(
-                      "shrink-0 px-2 py-3 font-medium",
-                      column.align === "right" && "text-right"
-                    )}
-                    style={{ width: columnWidths[column.key] }}
-                  >
-                    {column.label}
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        ) : null}
       </div>
 
       {!accounts.length ? (
@@ -687,29 +620,34 @@ export function TransactionsManager({
           onAction={() => openCreate("account")}
         />
       ) : showTable ? (
-        <Card className="-mt-6 overflow-hidden rounded-t-none border-border/70">
-          <div
-            ref={bodyScrollRef}
-            onScroll={() => syncTableScroll("body")}
-            className="overflow-x-auto"
-          >
+        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden border-border/70">
+          <div className="min-h-0 flex-1 overflow-auto">
             <table
               className="table-fixed text-sm"
               style={{ width: tableMinWidth, minWidth: tableMinWidth }}
             >
               <colgroup>
-                {columnHeaders.map((column) => (
-                  <col
-                    key={column.key}
-                    style={{ width: columnWidths[column.key] }}
-                  />
-                ))}
+                <col style={{ width: columnWidths.status }} />
+                <col style={{ width: columnWidths.date }} />
+                <col style={{ width: columnWidths.description }} />
+                <col style={{ width: columnWidths.institution }} />
+                <col style={{ width: columnWidths.method }} />
+                <col style={{ width: columnWidths.category }} />
+                <col style={{ width: columnWidths.account }} />
+                <col style={{ width: columnWidths.amount }} />
+                <col style={{ width: columnWidths.actions }} />
               </colgroup>
-              <thead className="sr-only">
-                <tr>
-                  {columnHeaders.map((column) => (
-                    <th key={column.key}>{column.label}</th>
-                  ))}
+              <thead className="sticky top-0 z-10 bg-secondary/95 text-left text-xs uppercase tracking-wide text-muted-foreground backdrop-blur">
+                <tr className="border-b border-border/70">
+                  <th className="px-2 py-3 font-medium">Situação</th>
+                  <th className="px-2 py-3 font-medium">Data</th>
+                  <th className="px-2 py-3 font-medium">Descrição</th>
+                  <th className="px-2 py-3 font-medium">Instituição</th>
+                  <th className="px-2 py-3 font-medium">Forma</th>
+                  <th className="px-2 py-3 font-medium">Categoria</th>
+                  <th className="px-2 py-3 font-medium">Conta</th>
+                  <th className="px-2 py-3 text-right font-medium">Valor</th>
+                  <th className="px-2 py-3 text-right font-medium">Ações</th>
                 </tr>
               </thead>
               <tbody>

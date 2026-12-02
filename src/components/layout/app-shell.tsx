@@ -5,12 +5,14 @@ import { GlobalCreateHost } from "@/features/create/components/global-create-hos
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex min-h-dvh bg-background">
+    <div className="flex h-dvh overflow-hidden bg-background">
       <AppSidebar />
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <AppHeader />
-        <main className="flex-1 px-4 pb-24 pt-5 lg:px-8 lg:pb-8">
-          <div className="mx-auto w-full max-w-6xl">{children}</div>
+        <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-24 pt-5 lg:px-8 lg:pb-8">
+          <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col">
+            {children}
+          </div>
         </main>
       </div>
       <MobileBottomNav />
