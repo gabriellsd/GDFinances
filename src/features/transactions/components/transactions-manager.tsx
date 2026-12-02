@@ -615,11 +615,11 @@ export function TransactionsManager({
                   <tr className="border-b border-border/70 bg-secondary/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
                     <th className="w-12 px-3 py-3 font-medium">Situação</th>
                     <th className="w-24 px-2 py-3 font-medium">Data</th>
-                    <th className="px-2 py-3 font-medium">Descrição</th>
+                    <th className="w-40 px-2 py-3 font-medium">Descrição</th>
                     <th className="w-28 px-2 py-3 font-medium">Instituição</th>
                     <th className="w-20 px-2 py-3 font-medium">Forma</th>
                     <th className="w-28 px-2 py-3 font-medium">Categoria</th>
-                    <th className="w-28 px-2 py-3 font-medium">Conta</th>
+                    <th className="px-2 py-3 font-medium">Conta</th>
                     <th className="w-24 px-2 py-3 text-right font-medium">Valor</th>
                     <th className="w-16 px-2 py-3 text-right font-medium">Ações</th>
                   </tr>
@@ -761,11 +761,11 @@ function DateGroup({
               year: "numeric",
             })}
           </td>
-          <td className="px-3 py-3">
+          <td className="max-w-[10rem] px-2 py-3">
             <button
               type="button"
               onClick={() => onOpenInvoice(invoice.account.id)}
-              className="truncate text-left font-medium hover:text-primary hover:underline"
+              className="block w-full truncate text-left font-medium hover:text-primary hover:underline"
             >
               Fatura {invoice.account.name}
             </button>
@@ -850,11 +850,11 @@ function DateGroup({
                 year: "numeric",
               })}
             </td>
-            <td className="px-3 py-3">
+            <td className="max-w-[10rem] px-2 py-3">
               <button
                 type="button"
                 onClick={() => onEdit(tx)}
-                className="flex min-w-0 flex-col gap-1 text-left"
+                className="flex w-full min-w-0 flex-col gap-1 text-left"
               >
                 <span className="block truncate font-medium hover:text-primary hover:underline" title={title}>
                   {title}
