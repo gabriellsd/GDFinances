@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
@@ -81,11 +81,13 @@ export function TransactionsManager({
   transactions,
   accounts,
   categories: _categories,
+  initialFilter = "all",
 }: {
   transactions: TransactionWithRelations[];
   accounts: AccountWithCredit[];
   categories: Category[];
   defaultType?: "income" | "expense";
+  initialFilter?: FilterType;
 }) {
   void _categories;
   const router = useRouter();
@@ -96,7 +98,11 @@ export function TransactionsManager({
   const [pendingDelete, setPendingDelete] =
     useState<TransactionWithRelations | null>(null);
   const [editing, setEditing] = useState<DisplayTransaction | null>(null);
-  const [filter, setFilter] = useState<FilterType>("all");
+  const [filter, setFilter] = useState<FilterType>(initialFilter ?? "all");
+
+  useEffect(() => {
+    setFilter(initialFilter ?? "all");
+  }, [initialFilter]);
   const [search, setSearch] = useState("");
   const [showSearch, setShowSearch] = useState(false);
   const [invoiceAccountId, setInvoiceAccountId] = useState<string | null>(null);
@@ -223,6 +229,9 @@ export function TransactionsManager({
     const pendingIncome = monthTransactions
       .filter((tx) => tx.type === "income" && !tx.is_paid)
       .reduce((sum, tx) => sum + Number(tx.amount), 0);
+    const receivedIncome = monthTransactions
+      .filter((tx) => tx.type === "income" && tx.is_paid)
+      .reduce((sum, tx) => sum + Number(tx.amount), 0);
     const pendingExpense = monthTransactions
       .filter(
         (tx) =>
@@ -232,6 +241,15 @@ export function TransactionsManager({
       )
       .reduce((sum, tx) => sum + Number(tx.amount), 0) +
       invoiceRows.reduce((sum, row) => sum + row.outstanding, 0);
+    const paidExpense = monthTransactions
+      .filter(
+        (tx) =>
+          tx.type === "expense" &&
+          tx.is_paid &&
+          !creditAccountIds.has(tx.account_id)
+      )
+      .reduce((sum, tx) => sum + Number(tx.amount), 0) +
+      invoiceRows.reduce((sum, row) => sum + row.paidTotal, 0);
     const totalBalance = accounts
       .filter((account) => account.type !== "credit")
       .reduce((sum, account) => sum + Number(account.current_balance), 0);
@@ -239,7 +257,11 @@ export function TransactionsManager({
     return {
       totalBalance,
       income,
+      receivedIncome,
+      pendingIncome,
       expense,
+      paidExpense,
+      pendingExpense,
       balance: income - expense,
       projectedBalance: totalBalance + pendingIncome - pendingExpense,
     };
@@ -351,52 +373,129 @@ export function TransactionsManager({
     });
   }
 
-  const metrics = [
-    {
-      label: "Saldo atual",
-      value: stats.totalBalance,
-      icon: Wallet,
-      iconWrap: "bg-sky-100 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300",
-      tone: "auto" as const,
-      signed: false,
-    },
-    {
-      label: "Saldo previsto",
-      value: stats.projectedBalance,
-      icon: Sparkles,
-      iconWrap:
-        "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
-      tone: "auto" as const,
-      signed: false,
-    },
-    {
-      label: "Receitas",
-      value: stats.income,
-      icon: ArrowUpRight,
-      iconWrap:
-        "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
-      tone: "income" as const,
-      signed: false,
-    },
-    {
-      label: "Despesas",
-      value: stats.expense,
-      icon: ArrowDownRight,
-      iconWrap:
-        "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
-      tone: "expense" as const,
-      signed: false,
-    },
-    {
-      label: "Balanço mensal",
-      value: stats.balance,
-      icon: PiggyBank,
-      iconWrap:
-        "bg-teal-100 text-teal-700 dark:bg-teal-500/20 dark:text-teal-300",
-      tone: "auto" as const,
-      signed: true,
-    },
-  ];
+  const metrics =
+    filter === "income"
+      ? [
+          {
+            label: "Receitas pendentes",
+            value: stats.pendingIncome,
+            icon: CircleAlert,
+            iconWrap:
+              "bg-amber-100 text-amber-600 dark:bg-amber-500/20 dark:text-amber-300",
+            tone: "income" as const,
+            signed: false,
+          },
+          {
+            label: "Receitas recebidas",
+            value: stats.receivedIncome,
+            icon: CheckCircle2,
+            iconWrap:
+              "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
+            tone: "income" as const,
+            signed: false,
+          },
+          {
+            label: "Total",
+            value: stats.income,
+            icon: ArrowUpRight,
+            iconWrap:
+              "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
+            tone: "income" as const,
+            signed: false,
+          },
+        ]
+      : filter === "expense"
+        ? [
+            {
+              label: "Despesas pendentes",
+              value: stats.pendingExpense,
+              icon: CircleAlert,
+              iconWrap:
+                "bg-amber-100 text-amber-600 dark:bg-amber-500/20 dark:text-amber-300",
+              tone: "expense" as const,
+              signed: false,
+            },
+            {
+              label: "Despesas pagas",
+              value: stats.paidExpense,
+              icon: CheckCircle2,
+              iconWrap:
+                "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
+              tone: "expense" as const,
+              signed: false,
+            },
+            {
+              label: "Total",
+              value: stats.expense,
+              icon: ArrowDownRight,
+              iconWrap:
+                "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
+              tone: "expense" as const,
+              signed: false,
+            },
+          ]
+        : [
+            {
+              label: "Saldo atual",
+              value: stats.totalBalance,
+              icon: Wallet,
+              iconWrap:
+                "bg-sky-100 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300",
+              tone: "auto" as const,
+              signed: false,
+            },
+            {
+              label: "Saldo previsto",
+              value: stats.projectedBalance,
+              icon: Sparkles,
+              iconWrap:
+                "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
+              tone: "auto" as const,
+              signed: false,
+            },
+            {
+              label: "Receitas",
+              value: stats.income,
+              icon: ArrowUpRight,
+              iconWrap:
+                "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
+              tone: "income" as const,
+              signed: false,
+            },
+            {
+              label: "Despesas",
+              value: stats.expense,
+              icon: ArrowDownRight,
+              iconWrap:
+                "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
+              tone: "expense" as const,
+              signed: false,
+            },
+            {
+              label: "Balanço mensal",
+              value: stats.balance,
+              icon: PiggyBank,
+              iconWrap:
+                "bg-teal-100 text-teal-700 dark:bg-teal-500/20 dark:text-teal-300",
+              tone: "auto" as const,
+              signed: true,
+            },
+          ];
+
+  function applyFilter(next: FilterType) {
+    setFilter(next);
+    const tipo =
+      next === "income"
+        ? "receitas"
+        : next === "expense"
+          ? "despesas"
+          : next === "pending"
+            ? "pendentes"
+            : null;
+    router.replace(tipo ? `/transactions?tipo=${tipo}` : "/transactions", {
+      scroll: false,
+    });
+  }
 
   const filterLabel =
     filter === "all"
@@ -420,16 +519,16 @@ export function TransactionsManager({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              <DropdownMenuItem onSelect={() => setFilter("all")}>
+              <DropdownMenuItem onSelect={() => applyFilter("all")}>
                 Todas
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setFilter("income")}>
+              <DropdownMenuItem onSelect={() => applyFilter("income")}>
                 Receitas
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setFilter("expense")}>
+              <DropdownMenuItem onSelect={() => applyFilter("expense")}>
                 Despesas
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setFilter("pending")}>
+              <DropdownMenuItem onSelect={() => applyFilter("pending")}>
                 Pendentes
               </DropdownMenuItem>
             </DropdownMenuContent>
@@ -456,7 +555,14 @@ export function TransactionsManager({
         />
       ) : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div
+        className={cn(
+          "grid gap-4 sm:grid-cols-2",
+          filter === "income" || filter === "expense"
+            ? "xl:grid-cols-3"
+            : "xl:grid-cols-5"
+        )}
+      >
         {metrics.map((metric) => {
           const Icon = metric.icon;
           return (

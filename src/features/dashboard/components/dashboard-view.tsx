@@ -41,7 +41,7 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
     {
       label: "Receitas",
       value: stats.income,
-      href: "/transactions",
+      href: "/transactions?tipo=receitas",
       icon: ArrowUpRight,
       iconWrap:
         "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
@@ -51,7 +51,7 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
     {
       label: "Despesas",
       value: stats.expense,
-      href: "/transactions",
+      href: "/transactions?tipo=despesas",
       icon: ArrowDownRight,
       iconWrap:
         "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
