@@ -13,7 +13,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { importCreditCardInvoice } from "@/features/transactions/actions";
-import { parseInvoiceStatement } from "@/lib/invoice-import";
+import {
+  expandInvoiceInstallments,
+  parseInvoiceStatement,
+} from "@/lib/invoice-import";
 import { formatCurrency } from "@/utils/format";
 import type { AccountWithCredit } from "@/types";
 
@@ -33,6 +36,9 @@ export function InvoiceImportDialog({
   const [pending, startTransition] = useTransition();
 
   const lines = useMemo(() => parseInvoiceStatement(text), [text]);
+  const expanded = useMemo(() => expandInvoiceInstallments(lines), [lines]);
+  const previousCount = expanded.filter((line) => line.slot === "previous").length;
+  const futureCount = expanded.filter((line) => line.slot === "future").length;
   const total = lines.reduce((sum, line) => sum + line.amount, 0);
 
   function reset() {
@@ -196,15 +202,28 @@ export function InvoiceImportDialog({
                   </li>
                 ))}
               </ul>
-              <div className="flex items-center justify-between border-t border-border bg-secondary/40 px-3 py-2 text-sm">
-                <span className="text-muted-foreground">
-                  {lines.length === 1
-                    ? "1 lançamento"
-                    : `${lines.length} lançamentos`}
-                </span>
-                <span className="font-semibold tabular-nums">
-                  {formatCurrency(total)}
-                </span>
+              <div className="space-y-1 border-t border-border bg-secondary/40 px-3 py-2 text-sm">
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">
+                    {lines.length === 1
+                      ? "1 lançamento"
+                      : `${lines.length} lançamentos`}
+                  </span>
+                  <span className="font-semibold tabular-nums">
+                    {formatCurrency(total)}
+                  </span>
+                </div>
+                {previousCount > 0 || futureCount > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {previousCount > 0
+                      ? `${previousCount} parcelas anteriores serão registradas sem entrar no total. `
+                      : ""}
+                    {futureCount > 0
+                      ? `${futureCount} parcelas futuras entram no total. `
+                      : ""}
+                    O que já existir não é alterado.
+                  </p>
+                ) : null}
               </div>
             </div>
           ) : null}

@@ -7,6 +7,11 @@ import {
   type TransactionInput,
 } from "@/lib/validations/finance";
 import { expandRecurringForMonth, type RecurringExpandableTransaction } from "@/lib/recurring-transactions";
+import {
+  expandInvoiceInstallments,
+  isPreviousImportedInstallment,
+  PREVIOUS_INSTALLMENT_NOTE,
+} from "@/lib/invoice-import";
 import type { Transaction } from "@/types";
 import {
   syncCashBalancesFromTransactions,
@@ -91,7 +96,7 @@ export async function listTransactions(): Promise<TransactionWithRelations[]> {
       .eq("user_id", user.id)
       .order("date", { ascending: false })
       .order("created_at", { ascending: false })
-      .limit(500),
+      .limit(2000),
     supabase
       .from("transactions")
       .select(
@@ -316,7 +321,7 @@ export async function importCreditCardInvoice(input: {
       return { error: "Cartão inválido" };
     }
 
-    const lines = sanitizeInvoiceLines(input.lines);
+    const lines = expandInvoiceInstallments(sanitizeInvoiceLines(input.lines));
     if (lines.length === 0) {
       return { error: "Nenhum lançamento para importar" };
     }
@@ -333,14 +338,12 @@ export async function importCreditCardInvoice(input: {
       return { error: "Cartão não encontrado" };
     }
 
-    const dates = Array.from(new Set(lines.map((line) => line.date)));
     const { data: existing, error: existingError } = await supabase
       .from("transactions")
       .select("date, description, amount")
       .eq("user_id", user.id)
       .eq("account_id", account.id)
-      .eq("type", "expense")
-      .in("date", dates);
+      .eq("type", "expense");
 
     if (existingError) return { error: existingError.message };
 
@@ -364,12 +367,15 @@ export async function importCreditCardInvoice(input: {
       category_id: null,
       date: line.date,
       description: line.description,
-      notes: "Importado da fatura",
+      notes:
+        line.slot === "previous"
+          ? PREVIOUS_INSTALLMENT_NOTE
+          : "Importado da fatura",
       payment_method: "credit" as const,
-      is_paid: false,
+      is_paid: line.slot === "previous",
       is_recurring: false,
-      installment_count: null,
-      installment_current: null,
+      installment_count: line.installmentCount,
+      installment_current: line.installmentCurrent,
     }));
 
     const { error } = await supabase.from("transactions").insert(rows);
@@ -977,7 +983,7 @@ export async function getDashboardStats(options?: {
     supabase
       .from("transactions")
       .select(
-        "id, type, amount, is_paid, date, account_id, category_id, description, is_recurring, created_at, categories(id, name, color)"
+        "id, type, amount, is_paid, date, account_id, category_id, description, notes, is_recurring, created_at, categories(id, name, color)"
       )
       .eq("user_id", user.id)
       .order("date", { ascending: false })
@@ -986,7 +992,7 @@ export async function getDashboardStats(options?: {
     supabase
       .from("transactions")
       .select(
-        "id, type, amount, is_paid, date, account_id, category_id, description, is_recurring, created_at, categories(id, name, color)"
+        "id, type, amount, is_paid, date, account_id, category_id, description, notes, is_recurring, created_at, categories(id, name, color)"
       )
       .eq("user_id", user.id)
       .eq("is_recurring", true)
@@ -1063,7 +1069,9 @@ export async function getDashboardStats(options?: {
     .reduce((sum, tx) => sum + Number(tx.amount), 0);
 
   const expense = monthTx
-    .filter((tx) => tx.type === "expense")
+    .filter(
+      (tx) => tx.type === "expense" && !isPreviousImportedInstallment(tx.notes)
+    )
     .reduce((sum, tx) => sum + Number(tx.amount), 0);
 
   const pendingIncome = monthTx
@@ -1106,6 +1114,7 @@ export async function getDashboardStats(options?: {
 
     for (const tx of monthTx) {
       if (tx.type !== type) continue;
+      if (type === "expense" && isPreviousImportedInstallment(tx.notes)) continue;
       const raw = tx as RecurringExpandableTransaction & {
         categories?:
           | { id?: string; name?: string; color?: string }

@@ -51,6 +51,7 @@ import {
 import { payCreditCardInvoice } from "@/features/transactions/actions";
 import { InvoiceImportDialog } from "@/features/credit-cards/components/invoice-import-dialog";
 import { InvoiceDetailsDialog } from "@/features/credit-cards/components/invoice-details-dialog";
+import { isPreviousImportedInstallment } from "@/lib/invoice-import";
 import {
   formatCardNumberInput,
   type AccountInput,
@@ -213,6 +214,7 @@ function invoiceTotalInCycle(
   for (const tx of transactions) {
     if (tx.account_id !== accountId) continue;
     if (tx.type !== "expense") continue;
+    if (isPreviousImportedInstallment(tx.notes)) continue;
     const date = tx.date.slice(0, 10);
     if (date < from || date > to) continue;
     expenses += Number(tx.amount);
@@ -230,6 +232,7 @@ function expensesInCycle(
   return transactions
     .filter((tx) => {
       if (tx.account_id !== accountId || tx.type !== "expense") return false;
+      if (isPreviousImportedInstallment(tx.notes)) return false;
       const date = tx.date.slice(0, 10);
       return date >= startISO && date <= endISO;
     })

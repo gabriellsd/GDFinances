@@ -4,6 +4,58 @@ export type InvoiceLine = {
   amount: number;
 };
 
+/** Parcela já vencida, criada só para histórico. Não entra nos totais. */
+export const PREVIOUS_INSTALLMENT_NOTE = "Parcela anterior importada";
+
+export type InstallmentSlot = "previous" | "current" | "future";
+
+export type ExpandedInvoiceLine = InvoiceLine & {
+  slot: InstallmentSlot;
+  installmentCurrent: number | null;
+  installmentCount: number | null;
+};
+
+export function isPreviousImportedInstallment(notes: string | null | undefined) {
+  return (notes ?? "").includes(PREVIOUS_INSTALLMENT_NOTE);
+}
+
+export function expandInvoiceInstallments(lines: InvoiceLine[]): ExpandedInvoiceLine[] {
+  const seen = new Set<string>();
+  const expanded: ExpandedInvoiceLine[] = [];
+
+  for (const line of lines) {
+    const marker = findInstallmentMarker(line.description);
+    if (!marker) {
+      pushExpanded(expanded, seen, {
+        ...line,
+        slot: "current",
+        installmentCurrent: null,
+        installmentCount: null,
+      });
+      continue;
+    }
+
+    for (let number = 1; number <= marker.total; number += 1) {
+      const slot: InstallmentSlot =
+        number < marker.current
+          ? "previous"
+          : number > marker.current
+            ? "future"
+            : "current";
+      pushExpanded(expanded, seen, {
+        date: addMonthsISO(line.date, number - marker.current),
+        description: rewriteInstallment(line.description, marker, number),
+        amount: line.amount,
+        slot,
+        installmentCurrent: number,
+        installmentCount: marker.total,
+      });
+    }
+  }
+
+  return expanded.slice(0, 2000);
+}
+
 type RawLine = {
   date: string;
   description: string;
@@ -290,4 +342,71 @@ function parseAmount(raw: string): number | null {
 
 function roundMoney(value: number) {
   return Math.round(value * 100) / 100;
+}
+
+function findInstallmentMarker(description: string) {
+  const matches = description.matchAll(/(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/g);
+  let found: { current: number; total: number; start: number; end: number } | null =
+    null;
+
+  for (const match of matches) {
+    const current = Number(match[1]);
+    const total = Number(match[2]);
+    if (
+      !Number.isInteger(current) ||
+      !Number.isInteger(total) ||
+      current < 1 ||
+      total < 2 ||
+      total > 48 ||
+      current > total ||
+      match.index == null
+    ) {
+      continue;
+    }
+    found = {
+      current,
+      total,
+      start: match.index,
+      end: match.index + match[0].length,
+    };
+  }
+
+  return found;
+}
+
+function rewriteInstallment(
+  description: string,
+  marker: { start: number; end: number; total: number },
+  current: number
+) {
+  return `${description.slice(0, marker.start)}${current}/${marker.total}${description.slice(marker.end)}`
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+}
+
+function addMonthsISO(iso: string, months: number) {
+  const [year, month, day] = iso.slice(0, 10).split("-").map(Number);
+  const target = new Date(year, month - 1 + months, 1, 12);
+  const lastDay = new Date(
+    target.getFullYear(),
+    target.getMonth() + 1,
+    0
+  ).getDate();
+  target.setDate(Math.min(day, lastDay));
+  const nextYear = target.getFullYear();
+  const nextMonth = String(target.getMonth() + 1).padStart(2, "0");
+  const nextDay = String(target.getDate()).padStart(2, "0");
+  return `${nextYear}-${nextMonth}-${nextDay}`;
+}
+
+function pushExpanded(
+  expanded: ExpandedInvoiceLine[],
+  seen: Set<string>,
+  line: ExpandedInvoiceLine
+) {
+  const key = `${line.date}|${line.description.toLowerCase()}|${line.amount.toFixed(2)}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  expanded.push(line);
 }

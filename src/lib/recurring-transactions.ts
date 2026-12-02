@@ -8,6 +8,7 @@ export type RecurringExpandableTransaction = {
   date: string;
   is_paid: boolean;
   is_recurring: boolean;
+  notes?: string | null;
   created_at?: string;
 };
 
