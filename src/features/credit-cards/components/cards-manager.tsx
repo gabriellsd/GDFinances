@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Upload,
   Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -47,6 +48,7 @@ import {
   updateAccount,
 } from "@/features/accounts/actions";
 import { payCreditCardInvoice } from "@/features/transactions/actions";
+import { InvoiceImportDialog } from "@/features/credit-cards/components/invoice-import-dialog";
 import {
   formatCardNumberInput,
   type AccountInput,
@@ -373,6 +375,9 @@ export function CardsManager({
     useState<AccountWithCredit | null>(null);
   const [payTarget, setPayTarget] = useState<CardView | null>(null);
   const [paymentAccountId, setPaymentAccountId] = useState("");
+  const [importTarget, setImportTarget] = useState<AccountWithCredit | null>(
+    null
+  );
 
   // Usa o mês do header (mesmo das Transações) como referência do ciclo da fatura
   const referenceDate = useMemo(() => {
@@ -644,6 +649,10 @@ export function CardsManager({
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => setImportTarget(account)}>
+                          <Upload className="h-4 w-4" />
+                          Importar fatura
+                        </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => openEdit(account)}>
                           <Pencil className="h-4 w-4" />
                           Editar
@@ -1020,6 +1029,14 @@ export function CardsManager({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <InvoiceImportDialog
+        account={importTarget}
+        open={Boolean(importTarget)}
+        onOpenChange={(openState) => {
+          if (!openState) setImportTarget(null);
+        }}
+      />
 
       <ConfirmDialog
         open={Boolean(pendingDelete)}

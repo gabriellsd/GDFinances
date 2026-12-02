@@ -307,6 +307,131 @@ export async function createTransaction(
   }
 }
 
+export async function importCreditCardInvoice(input: {
+  accountId: string;
+  lines: { date: string; description: string; amount: number }[];
+}): Promise<ActionResult<{ inserted: number; skipped: number }>> {
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(input.accountId)) {
+      return { error: "Cartão inválido" };
+    }
+
+    const lines = sanitizeInvoiceLines(input.lines);
+    if (lines.length === 0) {
+      return { error: "Nenhum lançamento para importar" };
+    }
+
+    const { supabase, user } = await requireUser();
+    const { data: account, error: accountError } = await supabase
+      .from("accounts")
+      .select("id, type")
+      .eq("id", input.accountId)
+      .eq("user_id", user.id)
+      .single();
+
+    if (accountError || !account || account.type !== "credit") {
+      return { error: "Cartão não encontrado" };
+    }
+
+    const dates = Array.from(new Set(lines.map((line) => line.date)));
+    const { data: existing, error: existingError } = await supabase
+      .from("transactions")
+      .select("date, description, amount")
+      .eq("user_id", user.id)
+      .eq("account_id", account.id)
+      .eq("type", "expense")
+      .in("date", dates);
+
+    if (existingError) return { error: existingError.message };
+
+    const existingKeys = new Set(
+      (existing ?? []).map((row) => invoiceLineKey(row.date, row.description, Number(row.amount)))
+    );
+
+    const fresh = lines.filter(
+      (line) => !existingKeys.has(invoiceLineKey(line.date, line.description, line.amount))
+    );
+
+    if (fresh.length === 0) {
+      return { success: true, data: { inserted: 0, skipped: lines.length } };
+    }
+
+    const rows = fresh.map((line) => ({
+      user_id: user.id,
+      type: "expense" as const,
+      amount: line.amount,
+      account_id: account.id,
+      category_id: null,
+      date: line.date,
+      description: line.description,
+      notes: "Importado da fatura",
+      payment_method: "credit" as const,
+      is_paid: false,
+      is_recurring: false,
+      installment_count: null,
+      installment_current: null,
+    }));
+
+    const { error } = await supabase.from("transactions").insert(rows);
+    if (error) return { error: error.message };
+
+    await revalidateFinancePaths();
+    return {
+      success: true,
+      data: { inserted: fresh.length, skipped: lines.length - fresh.length },
+    };
+  } catch (error) {
+    return {
+      error:
+        error instanceof Error ? error.message : "Erro ao importar a fatura",
+    };
+  }
+}
+
+function sanitizeInvoiceLines(
+  lines: { date: string; description: string; amount: number }[]
+) {
+  const seen = new Set<string>();
+  const clean: { date: string; description: string; amount: number }[] = [];
+
+  for (const line of lines.slice(0, 400)) {
+    const date = String(line.date ?? "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+    const [year, month, day] = date.split("-").map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day
+    ) {
+      continue;
+    }
+
+    const amount = Math.round(Number(line.amount) * 100) / 100;
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) continue;
+
+    const description = String(line.description ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 180) || "Lançamento";
+
+    const key = invoiceLineKey(date, description, amount);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    clean.push({ date, description, amount });
+  }
+
+  return clean;
+}
+
+function invoiceLineKey(
+  date: string,
+  description: string | null,
+  amount: number
+) {
+  return `${date.slice(0, 10)}|${(description ?? "").trim().toLowerCase()}|${amount.toFixed(2)}`;
+}
+
 function addMonthsISO(dateISO: string, months: number) {
   const date = new Date(`${dateISO}T12:00:00`);
   date.setMonth(date.getMonth() + months);

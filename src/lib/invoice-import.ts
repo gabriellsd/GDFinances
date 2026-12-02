@@ -1,0 +1,293 @@
+export type InvoiceLine = {
+  date: string;
+  description: string;
+  amount: number;
+};
+
+type RawLine = {
+  date: string;
+  description: string;
+  amount: number;
+  credit: boolean;
+};
+
+const SKIP_DESCRIPTION =
+  /^(pagamento(\s+de)?\s+fatura|pagto(\s+fatura)?|pagamento recebido|saldo(\s+(anterior|devedor))?|total da fatura|fatura anterior)\b/i;
+
+export function parseInvoiceStatement(raw: string): InvoiceLine[] {
+  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").trim();
+  if (!text) return [];
+
+  const rawLines =
+    text.includes("<STMTTRN") || text.includes("<OFX")
+      ? parseOfx(text)
+      : parseTable(text);
+
+  return toExpenses(rawLines).slice(0, 400);
+}
+
+function toExpenses(lines: RawLine[]): InvoiceLine[] {
+  const usable = lines.filter(
+    (line) =>
+      line.amount !== 0 &&
+      !line.credit &&
+      !SKIP_DESCRIPTION.test(line.description.trim())
+  );
+
+  const negatives = usable.filter((line) => line.amount < 0);
+  const positives = usable.filter((line) => line.amount > 0);
+  const chosen =
+    negatives.length > positives.length
+      ? negatives
+      : positives.length > 0
+        ? positives
+        : negatives;
+
+  const seen = new Set<string>();
+  const result: InvoiceLine[] = [];
+
+  for (const line of chosen) {
+    const amount = roundMoney(Math.abs(line.amount));
+    if (amount <= 0 || amount > 10_000_000) continue;
+    const description = (line.description || "Lançamento").slice(0, 180);
+    const key = `${line.date}|${description.toLowerCase()}|${amount.toFixed(2)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ date: line.date, description, amount });
+  }
+
+  return result;
+}
+
+function parseOfx(text: string): RawLine[] {
+  const blocks = text.split(/<STMTTRN>/i).slice(1);
+  const lines: RawLine[] = [];
+
+  for (const block of blocks) {
+    const body = block.split(/<\/STMTTRN>/i)[0] ?? block;
+    const date = parseDate(tagValue(body, "DTPOSTED") ?? "");
+    const amount = parseAmount(tagValue(body, "TRNAMT") ?? "");
+    if (!date || amount == null) continue;
+    const description = (
+      tagValue(body, "MEMO") ||
+      tagValue(body, "NAME") ||
+      "Lançamento"
+    )
+      .replace(/\s+/g, " ")
+      .trim();
+    const trnType = (tagValue(body, "TRNTYPE") ?? "").toUpperCase();
+    lines.push({
+      date,
+      description,
+      amount,
+      credit: trnType === "CREDIT",
+    });
+  }
+
+  return lines;
+}
+
+function tagValue(block: string, tag: string) {
+  const match = block.match(new RegExp(`<${tag}>([^<\\r\\n]*)`, "i"));
+  return match?.[1]?.trim() ?? null;
+}
+
+function parseTable(text: string): RawLine[] {
+  const rows = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (rows.length === 0) return [];
+
+  const delimiter = detectDelimiter(rows[0]);
+  const lines: RawLine[] = [];
+
+  for (const row of rows) {
+    const cells = splitDelimited(row, delimiter).filter((cell) => cell.length > 0);
+    const parsed = cells.length > 1 ? parseRow(cells) : null;
+    const line = parsed ?? parseLooseLine(row);
+    if (line) lines.push(line);
+  }
+
+  return lines;
+}
+
+function detectDelimiter(line: string) {
+  const candidates = [";", ",", "\t", "|"] as const;
+  let best: (typeof candidates)[number] = ",";
+  let bestCount = 1;
+
+  for (const candidate of candidates) {
+    const count = splitDelimited(line, candidate).length;
+    if (count > bestCount) {
+      best = candidate;
+      bestCount = count;
+    }
+  }
+
+  return best;
+}
+
+function splitDelimited(line: string, delimiter: string) {
+  const cells: string[] = [];
+  let current = "";
+  let inQuotes = false;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (char === '"') {
+      if (inQuotes && line[index + 1] === '"') {
+        current += '"';
+        index += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+      continue;
+    }
+    if (char === delimiter && !inQuotes) {
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseRow(cells: string[]): RawLine | null {
+  let date: string | null = null;
+  let dateIndex = -1;
+  const amountIndexes: number[] = [];
+
+  cells.forEach((cell, index) => {
+    if (!date) {
+      const parsedDate = parseDate(cell);
+      if (parsedDate) {
+        date = parsedDate;
+        dateIndex = index;
+        return;
+      }
+    }
+    if (parseAmount(cell) != null) amountIndexes.push(index);
+  });
+
+  if (!date || amountIndexes.length === 0) return null;
+
+  const amountIndex = amountIndexes[amountIndexes.length - 1];
+  const amount = parseAmount(cells[amountIndex]);
+  if (amount == null) return null;
+
+  const description = cells
+    .filter((_, index) => index !== dateIndex && index !== amountIndex)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return { date, description, amount, credit: false };
+}
+
+function parseLooseLine(line: string): RawLine | null {
+  const dateMatch = line.match(
+    /^(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{2}-\d{2})\b/
+  );
+  const amountMatch = line.match(/(R\$\s*)?-?\(?\d[\d.\s]*,\d{2}\)?\s*$/i);
+  if (!dateMatch || !amountMatch || amountMatch.index == null) return null;
+
+  const date = parseDate(dateMatch[1]);
+  const amount = parseAmount(amountMatch[0]);
+  if (!date || amount == null) return null;
+
+  const description = line
+    .slice(dateMatch[0].length, amountMatch.index)
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return { date, description, amount, credit: false };
+}
+
+function parseDate(raw: string): string | null {
+  const value = raw.trim().replace(/^\[|\]$/g, "");
+  if (!value) return null;
+
+  if (/^\d{8}/.test(value)) {
+    const compact = value.match(/^(\d{4})(\d{2})(\d{2})/);
+    if (compact) {
+      return isoDate(Number(compact[1]), Number(compact[2]), Number(compact[3]));
+    }
+  }
+
+  const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    return isoDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  }
+
+  const local = value.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
+  if (!local) return null;
+
+  const year = expandYear(Number(local[3]));
+  return isoDate(year, Number(local[2]), Number(local[1]));
+}
+
+function expandYear(year: number) {
+  if (year >= 100) return year;
+  return year >= 70 ? 1900 + year : 2000 + year;
+}
+
+function isoDate(year: number, month: number, day: number) {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function parseAmount(raw: string): number | null {
+  let value = raw.trim();
+  if (!value || parseDate(value)) return null;
+  if (!/\d/.test(value)) return null;
+
+  const withoutCurrency = value.replace(/R\$/gi, "").trim();
+  if (/[a-zA-Z]/.test(withoutCurrency)) return null;
+
+  const negative = /^\(.*\)$/.test(withoutCurrency) || withoutCurrency.startsWith("-");
+  value = withoutCurrency.replace(/[()\s]/g, "").replace(/^-/, "");
+  if (!value) return null;
+
+  const lastComma = value.lastIndexOf(",");
+  const lastDot = value.lastIndexOf(".");
+
+  if (lastComma >= 0 && lastDot >= 0) {
+    value =
+      lastComma > lastDot
+        ? value.replace(/\./g, "").replace(",", ".")
+        : value.replace(/,/g, "");
+  } else if (lastComma >= 0) {
+    const [, decimals = ""] = value.split(",");
+    value =
+      value.split(",").length === 2 && decimals.length <= 2
+        ? `${value.slice(0, lastComma).replace(/\./g, "")}.${decimals}`
+        : value.replace(/,/g, "");
+  } else if (lastDot >= 0) {
+    const parts = value.split(".");
+    const decimals = parts[parts.length - 1] ?? "";
+    value =
+      parts.length === 2 && decimals.length <= 2
+        ? value
+        : value.replace(/\./g, "");
+  }
+
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return null;
+  return negative ? -Math.abs(amount) : amount;
+}
+
+function roundMoney(value: number) {
+  return Math.round(value * 100) / 100;
+}
