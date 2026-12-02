@@ -59,7 +59,7 @@ import {
   type InvoiceCycle,
 } from "@/lib/credit-invoice";
 import { paymentMethodLabels } from "@/lib/labels";
-import { shortenTransactionDescription } from "@/lib/transaction-description";
+import { splitTransactionDescription } from "@/lib/transaction-description";
 import type { AccountWithCredit, Category, PaymentMethod } from "@/types";
 
 type DisplayTransaction = RecurringDisplay<TransactionWithRelations>;
@@ -645,12 +645,13 @@ export function TransactionsManager({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[820px] text-sm">
+              <table className="w-full min-w-[920px] text-sm">
                 <thead>
                   <tr className="border-b border-border/70 bg-secondary/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
                     <th className="px-4 py-3 font-medium">Situação</th>
                     <th className="px-3 py-3 font-medium">Data</th>
                     <th className="px-3 py-3 font-medium">Descrição</th>
+                    <th className="px-3 py-3 font-medium">Contato</th>
                     <th className="px-3 py-3 font-medium">Forma</th>
                     <th className="px-3 py-3 font-medium">Categoria</th>
                     <th className="px-3 py-3 font-medium">Conta</th>
@@ -805,6 +806,9 @@ function DateGroup({
             </button>
           </td>
           <td className="px-3 py-3">
+            <span className="text-xs text-muted-foreground">—</span>
+          </td>
+          <td className="px-3 py-3">
             <span className="inline-flex rounded-full bg-secondary px-2.5 py-1 text-xs font-medium">
               {paymentMethodLabels.credit}
             </span>
@@ -848,11 +852,18 @@ function DateGroup({
         const positive = tx.type === "income";
         const category = tx.categories as CategoryRel;
         const account = tx.accounts as AccountRel;
+        const parsed = splitTransactionDescription(tx.description);
         const title =
-          shortenTransactionDescription(tx.description) ||
+          parsed.label ||
           category?.name ||
           (positive ? "Receita" : "Despesa");
         const method = tx.payment_method as PaymentMethod | null;
+        const contactHint =
+          parsed.contactRole === "remetente"
+            ? "Remetente"
+            : parsed.contactRole === "destinatario"
+              ? "Destinatário"
+              : null;
 
         return (
           <tr
@@ -903,6 +914,20 @@ function DateGroup({
                   ) : null}
                 </div>
               </button>
+            </td>
+            <td className="px-3 py-3">
+              {parsed.contact ? (
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">{parsed.contact}</p>
+                  {contactHint ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      {contactHint}
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground">—</span>
+              )}
             </td>
             <td className="px-3 py-3">
               {method ? (
@@ -976,7 +1001,7 @@ function DateGroup({
       })}
       <tr className="border-b border-border/70 bg-secondary/50">
         <td
-          colSpan={8}
+          colSpan={9}
           className="px-4 py-2 text-right text-xs text-muted-foreground"
         >
           Saldo do final do dia{" "}

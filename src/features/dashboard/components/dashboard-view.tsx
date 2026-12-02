@@ -11,7 +11,7 @@ import { BankIcon } from "@/components/shared/bank-icon";
 import { MoneyAmount } from "@/components/shared/money-amount";
 import { formatCurrency, formatDate } from "@/utils/format";
 import { CategoryDonutChart } from "@/features/dashboard/components/category-donut-chart";
-import { shortenTransactionDescription } from "@/lib/transaction-description";
+import { splitTransactionDescription } from "@/lib/transaction-description";
 import { cn } from "@/lib/utils";
 
 type DashboardStats = Awaited<
@@ -207,6 +207,7 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
                   const positive = tx.type === "income";
                   const categoryName =
                     (tx.categories as { name?: string } | null)?.name ?? "";
+                  const parsed = splitTransactionDescription(tx.description);
                   return (
                     <div
                       key={tx.id}
@@ -214,12 +215,14 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
                     >
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium">
-                          {shortenTransactionDescription(tx.description) ||
+                          {parsed.label ||
                             categoryName ||
                             (positive ? "Receita" : "Despesa")}
                         </p>
                         <p className="text-xs text-muted-foreground">
-                          {formatDate(tx.date)}
+                          {parsed.contact
+                            ? `${parsed.contact} · ${formatDate(tx.date)}`
+                            : formatDate(tx.date)}
                         </p>
                       </div>
                       <MoneyAmount
