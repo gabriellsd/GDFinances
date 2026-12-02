@@ -1,5 +1,8 @@
 "use client";
 
+import { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
@@ -7,61 +10,122 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { MoneyAmount } from "@/components/shared/money-amount";
+import {
+  cycleForDueMonth,
+  listInvoiceExpenses,
+  shiftInvoiceCycle,
+  toISODate,
+  type InvoiceCycle,
+} from "@/lib/credit-invoice";
 import { formatCurrency } from "@/utils/format";
 import type { CurrencyCode } from "@/lib/constants";
 
-export type InvoiceDetailLine = {
+type InvoiceAccount = {
   id: string;
+  name: string;
+  currency: CurrencyCode;
+  closingDay: number;
+  dueDay: number;
+};
+
+type InvoiceTransaction = {
+  id: string;
+  account_id: string;
+  type: string;
   date: string;
-  description: string;
-  category: string | null;
-  amount: number;
-  isPaid: boolean;
+  amount: number | string;
+  description: string | null;
+  notes?: string | null;
+  is_paid: boolean;
+  categories?: { name?: string | null } | { name?: string | null }[] | null;
 };
 
 export function InvoiceDetailsDialog({
   open,
   onOpenChange,
-  accountName,
-  currency,
-  cycleLabel,
-  dueText,
-  total,
-  outstanding,
-  lines,
+  account,
+  transactions,
+  initialDueDate,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  accountName: string;
-  currency: CurrencyCode;
-  cycleLabel: string;
-  dueText: string;
-  total: number;
-  outstanding: number;
-  lines: InvoiceDetailLine[];
+  account: InvoiceAccount | null;
+  transactions: InvoiceTransaction[];
+  initialDueDate: Date | null;
 }) {
+  const accountId = account?.id ?? "";
+  const closingDay = account?.closingDay ?? 1;
+  const dueDay = account?.dueDay ?? 10;
+  const initialKey = initialDueDate ? toISODate(initialDueDate) : "";
+  const [cursor, setCursor] = useState<InvoiceCycle | null>(null);
+
+  useEffect(() => {
+    if (!open || !accountId || !initialDueDate) {
+      setCursor(null);
+      return;
+    }
+    setCursor(
+      cycleForDueMonth(
+        closingDay,
+        dueDay,
+        initialDueDate.getFullYear(),
+        initialDueDate.getMonth()
+      )
+    );
+  }, [open, accountId, closingDay, dueDay, initialKey, initialDueDate]);
+
+  const lines = useMemo(() => {
+    if (!account || !cursor) return [];
+    return listInvoiceExpenses(transactions, account.id, cursor);
+  }, [account, cursor, transactions]);
+
+  const total = lines.reduce((sum, line) => sum + line.amount, 0);
+  const outstanding = lines
+    .filter((line) => !line.isPaid)
+    .reduce((sum, line) => sum + line.amount, 0);
+
+  function shift(delta: number) {
+    if (!account || !cursor) return;
+    setCursor(shiftInvoiceCycle(cursor, account.closingDay, account.dueDay, delta));
+  }
+
+  const dueText = cursor
+    ? `${cursor.dueDate.getTime() < Date.now() ? "Venceu em" : "Vence em"} ${formatLongDate(cursor.dueDate)}`
+    : "";
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[calc(100vh-2rem)] w-[min(920px,calc(100vw-2rem))] max-w-none flex-col overflow-hidden sm:max-w-none">
         <DialogHeader>
-          <DialogTitle>Fatura · {accountName}</DialogTitle>
+          <DialogTitle>Fatura · {account?.name ?? "Cartão"}</DialogTitle>
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <p className="text-sm text-muted-foreground">{cycleLabel}</p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Button type="button" variant="outline" size="sm" onClick={() => shift(-1)}>
+              <ChevronLeft className="h-4 w-4" />
+              Anterior
+            </Button>
+            <div className="min-w-0 flex-1 text-center">
+              <p className="text-sm text-muted-foreground">
+                {cursor ? formatCycle(cursor) : ""}
+              </p>
               <p className="text-sm text-muted-foreground">{dueText}</p>
             </div>
-            <div className="text-right">
-              <p className="text-xs text-muted-foreground">Valor total</p>
-              <MoneyAmount
-                value={total}
-                currency={currency}
-                tone="expense"
-                className="text-xl"
-              />
-            </div>
+            <Button type="button" variant="outline" size="sm" onClick={() => shift(1)}>
+              Próxima
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+
+          <div className="text-right">
+            <p className="text-xs text-muted-foreground">Valor total</p>
+            <MoneyAmount
+              value={total}
+              currency={account?.currency ?? "BRL"}
+              tone="expense"
+              className="text-xl"
+            />
           </div>
 
           {lines.length === 0 ? (
@@ -84,7 +148,7 @@ export function InvoiceDetailsDialog({
                     </p>
                   </div>
                   <span className="shrink-0 tabular-nums">
-                    {formatCurrency(line.amount, currency)}
+                    {formatCurrency(line.amount, account?.currency ?? "BRL")}
                   </span>
                 </li>
               ))}
@@ -98,7 +162,7 @@ export function InvoiceDetailsDialog({
             <span>
               Em aberto{" "}
               <span className="font-semibold tabular-nums">
-                {formatCurrency(outstanding, currency)}
+                {formatCurrency(outstanding, account?.currency ?? "BRL")}
               </span>
             </span>
           </div>
@@ -106,6 +170,26 @@ export function InvoiceDetailsDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+function formatCycle(cycle: InvoiceCycle) {
+  const start = cycle.start.toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "short",
+  });
+  const end = cycle.end.toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "short",
+  });
+  return `${start} – ${end}`;
+}
+
+function formatLongDate(date: Date) {
+  return date.toLocaleDateString("pt-BR", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
 }
 
 function formatInvoiceDate(iso: string) {

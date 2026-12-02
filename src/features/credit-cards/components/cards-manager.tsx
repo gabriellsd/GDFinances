@@ -51,7 +51,12 @@ import {
 import { payCreditCardInvoice } from "@/features/transactions/actions";
 import { InvoiceImportDialog } from "@/features/credit-cards/components/invoice-import-dialog";
 import { InvoiceDetailsDialog } from "@/features/credit-cards/components/invoice-details-dialog";
-import { isPreviousImportedInstallment } from "@/lib/invoice-import";
+import {
+  dateAtDay,
+  getInvoiceCycles,
+  listInvoiceExpenses,
+  toISODate,
+} from "@/lib/credit-invoice";
 import {
   formatCardNumberInput,
   type AccountInput,
@@ -103,95 +108,6 @@ function dayOptions() {
   return Array.from({ length: 31 }, (_, index) => index + 1);
 }
 
-function lastDayOfMonth(year: number, monthIndex0: number) {
-  return new Date(year, monthIndex0 + 1, 0).getDate();
-}
-
-function clampDay(year: number, monthIndex0: number, day: number) {
-  return Math.min(day, lastDayOfMonth(year, monthIndex0));
-}
-
-function dateAtDay(year: number, monthIndex0: number, day: number) {
-  return new Date(
-    year,
-    monthIndex0,
-    clampDay(year, monthIndex0, day),
-    12,
-    0,
-    0,
-    0
-  );
-}
-
-function toISODate(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function addDays(date: Date, days: number) {
-  return new Date(
-    date.getFullYear(),
-    date.getMonth(),
-    date.getDate() + days,
-    12,
-    0,
-    0,
-    0
-  );
-}
-
-/**
- * O dia de fechamento já entra na fatura seguinte.
- * Ex.: fecha dia 5 → a fatura que vence em dezembro vai de 5/nov a 4/dez.
- * Compras do dia 5 em diante ficam para o mês seguinte.
- */
-function getInvoiceCycles(closingDay: number, dueDay: number, now = new Date()) {
-  const year = now.getFullYear();
-  const month = now.getMonth();
-  const day = now.getDate();
-
-  const openStart =
-    day >= closingDay
-      ? dateAtDay(year, month, closingDay)
-      : dateAtDay(year, month - 1, closingDay);
-  const nextClosing = dateAtDay(
-    openStart.getFullYear(),
-    openStart.getMonth() + 1,
-    closingDay
-  );
-  const openEnd = addDays(nextClosing, -1);
-
-  const closedStart = dateAtDay(
-    openStart.getFullYear(),
-    openStart.getMonth() - 1,
-    closingDay
-  );
-  const closedEnd = addDays(openStart, -1);
-
-  function dueForCycleEnd(cycleEnd: Date) {
-    const closing = addDays(cycleEnd, 1);
-    if (dueDay >= closingDay) {
-      return dateAtDay(closing.getFullYear(), closing.getMonth(), dueDay);
-    }
-    return dateAtDay(closing.getFullYear(), closing.getMonth() + 1, dueDay);
-  }
-
-  return {
-    closed: {
-      start: closedStart,
-      end: closedEnd,
-      dueDate: dueForCycleEnd(closedEnd),
-    },
-    open: {
-      start: openStart,
-      end: openEnd,
-      dueDate: dueForCycleEnd(openEnd),
-    },
-  };
-}
-
 function formatLongDate(date: Date) {
   return date.toLocaleDateString("pt-BR", {
     day: "numeric",
@@ -200,47 +116,16 @@ function formatLongDate(date: Date) {
   });
 }
 
-/** Valor de face da fatura: todas as despesas do ciclo (mesmo já pagas). */
 function invoiceTotalInCycle(
   transactions: TransactionWithRelations[],
   accountId: string,
   start: Date,
   end: Date
 ) {
-  const from = toISODate(start);
-  const to = toISODate(end);
-  let expenses = 0;
-
-  for (const tx of transactions) {
-    if (tx.account_id !== accountId) continue;
-    if (tx.type !== "expense") continue;
-    if (isPreviousImportedInstallment(tx.notes)) continue;
-    const date = tx.date.slice(0, 10);
-    if (date < from || date > to) continue;
-    expenses += Number(tx.amount);
-  }
-
-  return Math.max(0, expenses);
-}
-
-function expensesInCycle(
-  transactions: TransactionWithRelations[],
-  accountId: string,
-  startISO: string,
-  endISO: string
-) {
-  return transactions
-    .filter((tx) => {
-      if (tx.account_id !== accountId || tx.type !== "expense") return false;
-      if (isPreviousImportedInstallment(tx.notes)) return false;
-      const date = tx.date.slice(0, 10);
-      return date >= startISO && date <= endISO;
-    })
-    .sort((a, b) => {
-      const byDate = b.date.localeCompare(a.date);
-      if (byDate !== 0) return byDate;
-      return String(b.created_at).localeCompare(String(a.created_at));
-    });
+  return listInvoiceExpenses(transactions, accountId, { start, end }).reduce(
+    (sum, line) => sum + line.amount,
+    0
+  );
 }
 
 /** Saldo em aberto da fatura: só despesas ainda a pagar. */
@@ -1065,33 +950,19 @@ export function CardsManager({
         onOpenChange={(openState) => {
           if (!openState) setDetailTarget(null);
         }}
-        accountName={detailTarget?.account.name ?? ""}
-        currency={detailTarget?.account.currency ?? "BRL"}
-        cycleLabel={detailTarget?.cycleRangeLabel ?? ""}
-        dueText={
+        account={
           detailTarget
-            ? `${detailTarget.status === "vencida" ? "Venceu em" : "Vence em"} ${formatLongDate(detailTarget.dueDate)}`
-            : ""
+            ? {
+                id: detailTarget.account.id,
+                name: detailTarget.account.name,
+                currency: detailTarget.account.currency,
+                closingDay: detailTarget.closingDay,
+                dueDay: detailTarget.dueDay,
+              }
+            : null
         }
-        total={detailTarget?.invoiceTotal ?? 0}
-        outstanding={detailTarget?.outstandingAmount ?? 0}
-        lines={
-          detailTarget
-            ? expensesInCycle(
-                transactions,
-                detailTarget.account.id,
-                detailTarget.cycleStartISO,
-                detailTarget.cycleEndISO
-              ).map((tx) => ({
-                id: tx.id,
-                date: tx.date,
-                description: tx.description?.trim() || "Lançamento",
-                category: tx.categories?.name ?? null,
-                amount: Number(tx.amount),
-                isPaid: tx.is_paid,
-              }))
-            : []
-        }
+        transactions={transactions}
+        initialDueDate={detailTarget?.dueDate ?? null}
       />
 
       <InvoiceImportDialog

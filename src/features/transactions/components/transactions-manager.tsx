@@ -49,7 +49,14 @@ import {
   type TransactionWithRelations,
 } from "@/features/transactions/actions";
 import { TransactionCreateDialog } from "@/features/create/components/transaction-create-dialog";
-import type { Account, Category } from "@/types";
+import { InvoiceDetailsDialog } from "@/features/credit-cards/components/invoice-details-dialog";
+import {
+  getInvoiceCycles,
+  listInvoiceExpenses,
+  toISODate,
+  type InvoiceCycle,
+} from "@/lib/credit-invoice";
+import type { AccountWithCredit, Category } from "@/types";
 
 type DisplayTransaction = RecurringDisplay<TransactionWithRelations>;
 
@@ -76,7 +83,7 @@ export function TransactionsManager({
   categories: _categories,
 }: {
   transactions: TransactionWithRelations[];
-  accounts: Account[];
+  accounts: AccountWithCredit[];
   categories: Category[];
   defaultType?: "income" | "expense";
 }) {
@@ -92,6 +99,7 @@ export function TransactionsManager({
   const [filter, setFilter] = useState<FilterType>("all");
   const [search, setSearch] = useState("");
   const [showSearch, setShowSearch] = useState(false);
+  const [invoiceAccountId, setInvoiceAccountId] = useState<string | null>(null);
 
   const monthLabel = financeMonthLabel(
     financeMonth.year,
@@ -107,6 +115,84 @@ export function TransactionsManager({
     );
   }, [transactions, financeMonth.year, financeMonth.month]);
 
+  const creditAccountIds = useMemo(
+    () =>
+      new Set(
+        accounts.filter((account) => account.type === "credit").map((account) => account.id)
+      ),
+    [accounts]
+  );
+
+  const invoiceRows = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    const monthStart = toISODate(new Date(financeMonth.year, financeMonth.month, 1, 12));
+    const monthEnd = toISODate(
+      new Date(financeMonth.year, financeMonth.month + 1, 0, 12)
+    );
+    const byCycle = new Map<
+      string,
+      {
+        id: string;
+        account: AccountWithCredit;
+        cycle: InvoiceCycle;
+        total: number;
+        paidTotal: number;
+        outstanding: number;
+        date: string;
+      }
+    >();
+
+    for (const account of accounts) {
+      if (account.type !== "credit") continue;
+      const closingDay = account.credit_card?.closing_day ?? 1;
+      const dueDay = account.credit_card?.due_day ?? 10;
+      const seenCycles = new Set<string>();
+
+      for (const tx of transactions) {
+        if (tx.account_id !== account.id || tx.type !== "expense") continue;
+        const date = tx.date.slice(0, 10);
+        if (date < monthStart || date > monthEnd) continue;
+        const [year, month, day] = date.split("-").map(Number);
+        const probe = new Date(year, month - 1, day, 12);
+        const cycle = getInvoiceCycles(closingDay, dueDay, probe).open;
+        const cycleKey = `${account.id}-${toISODate(cycle.start)}`;
+        if (seenCycles.has(cycleKey)) continue;
+        seenCycles.add(cycleKey);
+
+        const lines = listInvoiceExpenses(transactions, account.id, cycle);
+        if (lines.length === 0) continue;
+        const outstanding = lines
+          .filter((line) => !line.isPaid)
+          .reduce((sum, line) => sum + line.amount, 0);
+        if (filter === "income") continue;
+        if (filter === "pending" && outstanding <= 0) continue;
+        const total = lines.reduce((sum, line) => sum + line.amount, 0);
+        if (query) {
+          const haystack = [
+            account.name,
+            "fatura",
+            ...lines.map((line) => line.description),
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!haystack.includes(query)) continue;
+        }
+        const dueDate = toISODate(cycle.dueDate);
+        byCycle.set(cycleKey, {
+          id: `invoice-${cycleKey}`,
+          account,
+          cycle,
+          total,
+          paidTotal: total - outstanding,
+          outstanding,
+          date: dueDate >= monthStart && dueDate <= monthEnd ? dueDate : date,
+        });
+      }
+    }
+
+    return Array.from(byCycle.values());
+  }, [accounts, transactions, financeMonth.year, financeMonth.month, filter, search]);
+
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return monthTransactions.filter((tx) => {
@@ -121,22 +207,31 @@ export function TransactionsManager({
         .join(" ")
         .toLowerCase();
       return haystack.includes(query);
-    });
-  }, [monthTransactions, filter, search]);
+    }).filter((tx) => !(tx.type === "expense" && creditAccountIds.has(tx.account_id)));
+  }, [monthTransactions, filter, search, creditAccountIds]);
 
   const stats = useMemo(() => {
     const income = monthTransactions
       .filter((tx) => tx.type === "income")
       .reduce((sum, tx) => sum + Number(tx.amount), 0);
     const expense = monthTransactions
-      .filter((tx) => tx.type === "expense")
-      .reduce((sum, tx) => sum + Number(tx.amount), 0);
+      .filter(
+        (tx) => tx.type === "expense" && !creditAccountIds.has(tx.account_id)
+      )
+      .reduce((sum, tx) => sum + Number(tx.amount), 0) +
+      invoiceRows.reduce((sum, row) => sum + row.total, 0);
     const pendingIncome = monthTransactions
       .filter((tx) => tx.type === "income" && !tx.is_paid)
       .reduce((sum, tx) => sum + Number(tx.amount), 0);
     const pendingExpense = monthTransactions
-      .filter((tx) => tx.type === "expense" && !tx.is_paid)
-      .reduce((sum, tx) => sum + Number(tx.amount), 0);
+      .filter(
+        (tx) =>
+          tx.type === "expense" &&
+          !tx.is_paid &&
+          !creditAccountIds.has(tx.account_id)
+      )
+      .reduce((sum, tx) => sum + Number(tx.amount), 0) +
+      invoiceRows.reduce((sum, row) => sum + row.outstanding, 0);
     const totalBalance = accounts
       .filter((account) => account.type !== "credit")
       .reduce((sum, account) => sum + Number(account.current_balance), 0);
@@ -148,7 +243,7 @@ export function TransactionsManager({
       balance: income - expense,
       projectedBalance: totalBalance + pendingIncome - pendingExpense,
     };
-  }, [monthTransactions, accounts]);
+  }, [monthTransactions, accounts, creditAccountIds, invoiceRows]);
 
   const groupedByDate = useMemo(() => {
     const groups = new Map<string, DisplayTransaction[]>();
@@ -158,8 +253,11 @@ export function TransactionsManager({
       list.push(tx);
       groups.set(key, list);
     }
-    return Array.from(groups.entries());
-  }, [filtered]);
+    for (const row of invoiceRows) {
+      if (!groups.has(row.date)) groups.set(row.date, []);
+    }
+    return Array.from(groups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [filtered, invoiceRows]);
 
   function shiftMonth(delta: number) {
     shiftFinanceMonth(delta);
@@ -418,7 +516,7 @@ export function TransactionsManager({
             </Button>
           </div>
 
-          {filtered.length === 0 ? (
+          {filtered.length === 0 && invoiceRows.length === 0 ? (
             <div className="p-8">
               <EmptyState
                 title="Nenhuma transação neste mês"
@@ -443,12 +541,14 @@ export function TransactionsManager({
                 </thead>
                 <tbody>
                   {groupedByDate.map(([date, rows]) => {
+                    const invoices = invoiceRows.filter((row) => row.date === date);
                     const dayIncome = rows
                       .filter((tx) => tx.type === "income" && tx.is_paid)
                       .reduce((sum, tx) => sum + Number(tx.amount), 0);
                     const dayExpense = rows
                       .filter((tx) => tx.type === "expense" && tx.is_paid)
-                      .reduce((sum, tx) => sum + Number(tx.amount), 0);
+                      .reduce((sum, tx) => sum + Number(tx.amount), 0) +
+                      invoices.reduce((sum, row) => sum + row.paidTotal, 0);
                     const dayNet = dayIncome - dayExpense;
 
                     return (
@@ -456,11 +556,13 @@ export function TransactionsManager({
                         key={date}
                         date={date}
                         rows={rows}
+                        invoices={invoices}
                         dayNet={dayNet}
                         pending={pending}
                         onTogglePaid={togglePaid}
                         onEdit={requestEdit}
                         onDelete={requestDelete}
+                        onOpenInvoice={setInvoiceAccountId}
                       />
                     );
                   })}
@@ -499,6 +601,30 @@ export function TransactionsManager({
           if (!open) setEditing(null);
         }}
       />
+
+      <InvoiceDetailsDialog
+        open={Boolean(invoiceAccountId)}
+        onOpenChange={(open) => {
+          if (!open) setInvoiceAccountId(null);
+        }}
+        account={(() => {
+          const account = accounts.find((item) => item.id === invoiceAccountId);
+          if (!account) return null;
+          return {
+            id: account.id,
+            name: account.name,
+            currency: account.currency,
+            closingDay: account.credit_card?.closing_day ?? 1,
+            dueDay: account.credit_card?.due_day ?? 10,
+          };
+        })()}
+        transactions={transactions}
+        initialDueDate={
+          invoiceRows.find((row) => row.account.id === invoiceAccountId)?.cycle
+            .dueDate ??
+          new Date(financeMonth.year, financeMonth.month, 12, 12)
+        }
+      />
     </div>
   );
 }
@@ -506,22 +632,94 @@ export function TransactionsManager({
 function DateGroup({
   date,
   rows,
+  invoices,
   dayNet,
   pending,
   onTogglePaid,
   onEdit,
   onDelete,
+  onOpenInvoice,
 }: {
   date: string;
   rows: DisplayTransaction[];
+  invoices: {
+    id: string;
+    account: AccountWithCredit;
+    total: number;
+    outstanding: number;
+  }[];
   dayNet: number;
   pending: boolean;
   onTogglePaid: (tx: DisplayTransaction) => void;
   onEdit: (tx: DisplayTransaction) => void;
   onDelete: (tx: DisplayTransaction) => void;
+  onOpenInvoice: (accountId: string) => void;
 }) {
   return (
     <>
+      {invoices.map((invoice) => (
+        <tr
+          key={invoice.id}
+          className="border-b border-border/50 transition hover:bg-secondary/30"
+        >
+          <td className="px-4 py-3">
+            {invoice.outstanding <= 0 ? (
+              <CheckCircle2 className="h-5 w-5 text-success" />
+            ) : (
+              <CircleAlert className="h-5 w-5 text-destructive" />
+            )}
+          </td>
+          <td className="whitespace-nowrap px-3 py-3 text-muted-foreground">
+            {formatDate(date, {
+              day: "2-digit",
+              month: "2-digit",
+              year: "numeric",
+            })}
+          </td>
+          <td className="px-3 py-3">
+            <button
+              type="button"
+              onClick={() => onOpenInvoice(invoice.account.id)}
+              className="truncate text-left font-medium hover:text-primary hover:underline"
+            >
+              Fatura {invoice.account.name}
+            </button>
+          </td>
+          <td className="px-3 py-3">
+            <span className="text-xs text-muted-foreground">Fatura</span>
+          </td>
+          <td className="px-3 py-3">
+            <span className="inline-flex items-center gap-2 text-sm">
+              <BankIcon
+                bank={invoice.account.icon}
+                bankName={invoice.account.bank_name}
+                size={20}
+                rounded="full"
+              />
+              <span className="truncate">{invoice.account.name}</span>
+            </span>
+          </td>
+          <td className="px-3 py-3 text-right">
+            <button type="button" onClick={() => onOpenInvoice(invoice.account.id)}>
+              <MoneyAmount
+                value={invoice.total}
+                tone="expense"
+                signed
+                className="text-sm hover:underline"
+              />
+            </button>
+          </td>
+          <td className="px-4 py-3 text-right">
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => onOpenInvoice(invoice.account.id)}
+            >
+              Ver
+            </Button>
+          </td>
+        </tr>
+      ))}
       {rows.map((tx) => {
         const positive = tx.type === "income";
         const category = tx.categories as CategoryRel;
