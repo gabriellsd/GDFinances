@@ -645,18 +645,18 @@ export function TransactionsManager({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[920px] text-sm">
+              <table className="w-full min-w-[920px] table-fixed text-sm">
                 <thead>
                   <tr className="border-b border-border/70 bg-secondary/40 text-left text-xs uppercase tracking-wide text-muted-foreground">
-                    <th className="px-4 py-3 font-medium">Situação</th>
-                    <th className="px-3 py-3 font-medium">Data</th>
+                    <th className="w-14 px-4 py-3 font-medium">Situação</th>
+                    <th className="w-28 px-3 py-3 font-medium">Data</th>
                     <th className="px-3 py-3 font-medium">Descrição</th>
-                    <th className="px-3 py-3 font-medium">Instituição</th>
-                    <th className="px-3 py-3 font-medium">Forma</th>
-                    <th className="px-3 py-3 font-medium">Categoria</th>
-                    <th className="px-3 py-3 font-medium">Conta</th>
-                    <th className="px-3 py-3 text-right font-medium">Valor</th>
-                    <th className="px-4 py-3 text-right font-medium">Ações</th>
+                    <th className="w-40 px-3 py-3 font-medium">Instituição</th>
+                    <th className="w-24 px-3 py-3 font-medium">Forma</th>
+                    <th className="w-36 px-3 py-3 font-medium">Categoria</th>
+                    <th className="w-40 px-3 py-3 font-medium">Conta</th>
+                    <th className="w-28 px-3 py-3 text-right font-medium">Valor</th>
+                    <th className="w-20 px-4 py-3 text-right font-medium">Ações</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -805,7 +805,7 @@ function DateGroup({
               Fatura {invoice.account.name}
             </button>
           </td>
-          <td className="px-3 py-3">
+          <td className="max-w-[10rem] px-3 py-3">
             <span className="text-xs text-muted-foreground">—</span>
           </td>
           <td className="px-3 py-3">
@@ -891,7 +891,7 @@ function DateGroup({
                 onClick={() => onEdit(tx)}
                 className="flex min-w-0 flex-col gap-1 text-left"
               >
-                <span className="truncate font-medium hover:text-primary hover:underline">
+                <span className="block truncate font-medium hover:text-primary hover:underline" title={title}>
                   {title}
                 </span>
                 <div className="flex flex-wrap gap-1">
@@ -908,9 +908,9 @@ function DateGroup({
                 </div>
               </button>
             </td>
-            <td className="px-3 py-3">
+            <td className="max-w-[10rem] px-3 py-3">
               {parsed.contact ? (
-                <span className="truncate text-sm font-medium">
+                <span className="block truncate text-sm font-medium" title={parsed.contact}>
                   {parsed.contact}
                 </span>
               ) : (
