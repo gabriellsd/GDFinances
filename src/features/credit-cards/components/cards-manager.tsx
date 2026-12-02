@@ -10,6 +10,7 @@ import {
   MoreVertical,
   Pencil,
   Plus,
+  Receipt,
   Trash2,
   Upload,
   Wallet,
@@ -49,6 +50,7 @@ import {
 } from "@/features/accounts/actions";
 import { payCreditCardInvoice } from "@/features/transactions/actions";
 import { InvoiceImportDialog } from "@/features/credit-cards/components/invoice-import-dialog";
+import { InvoiceDetailsDialog } from "@/features/credit-cards/components/invoice-details-dialog";
 import {
   formatCardNumberInput,
   type AccountInput,
@@ -225,6 +227,25 @@ function invoiceTotalInCycle(
   return Math.max(0, expenses);
 }
 
+function expensesInCycle(
+  transactions: TransactionWithRelations[],
+  accountId: string,
+  startISO: string,
+  endISO: string
+) {
+  return transactions
+    .filter((tx) => {
+      if (tx.account_id !== accountId || tx.type !== "expense") return false;
+      const date = tx.date.slice(0, 10);
+      return date >= startISO && date <= endISO;
+    })
+    .sort((a, b) => {
+      const byDate = b.date.localeCompare(a.date);
+      if (byDate !== 0) return byDate;
+      return String(b.created_at).localeCompare(String(a.created_at));
+    });
+}
+
 /** Saldo em aberto da fatura: só despesas ainda a pagar. */
 function outstandingInCycle(
   transactions: TransactionWithRelations[],
@@ -378,6 +399,7 @@ export function CardsManager({
   const [importTarget, setImportTarget] = useState<AccountWithCredit | null>(
     null
   );
+  const [detailTarget, setDetailTarget] = useState<CardView | null>(null);
 
   // Usa o mês do header (mesmo das Transações) como referência do ciclo da fatura
   const referenceDate = useMemo(() => {
@@ -649,6 +671,10 @@ export function CardsManager({
                         </Button>
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => setDetailTarget(view)}>
+                          <Receipt className="h-4 w-4" />
+                          Ver fatura
+                        </DropdownMenuItem>
                         <DropdownMenuItem onSelect={() => setImportTarget(account)}>
                           <Upload className="h-4 w-4" />
                           Importar fatura
@@ -722,7 +748,14 @@ export function CardsManager({
                     />
                   </div>
 
-                  <div className="mt-auto border-t border-border/70 pt-4">
+                  <div className="mt-auto flex flex-col gap-2 border-t border-border/70 pt-4">
+                    <button
+                      type="button"
+                      onClick={() => setDetailTarget(view)}
+                      className="w-full text-center text-xs font-bold uppercase tracking-wide text-muted-foreground hover:text-foreground hover:underline"
+                    >
+                      Ver fatura
+                    </button>
                     {view.outstandingAmount > 0 ? (
                       <button
                         type="button"
@@ -1029,6 +1062,40 @@ export function CardsManager({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <InvoiceDetailsDialog
+        open={Boolean(detailTarget)}
+        onOpenChange={(openState) => {
+          if (!openState) setDetailTarget(null);
+        }}
+        accountName={detailTarget?.account.name ?? ""}
+        currency={detailTarget?.account.currency ?? "BRL"}
+        cycleLabel={detailTarget?.cycleRangeLabel ?? ""}
+        dueText={
+          detailTarget
+            ? `${detailTarget.status === "vencida" ? "Venceu em" : "Vence em"} ${formatLongDate(detailTarget.dueDate)}`
+            : ""
+        }
+        total={detailTarget?.invoiceTotal ?? 0}
+        outstanding={detailTarget?.outstandingAmount ?? 0}
+        lines={
+          detailTarget
+            ? expensesInCycle(
+                transactions,
+                detailTarget.account.id,
+                detailTarget.cycleStartISO,
+                detailTarget.cycleEndISO
+              ).map((tx) => ({
+                id: tx.id,
+                date: tx.date,
+                description: tx.description?.trim() || "Lançamento",
+                category: tx.categories?.name ?? null,
+                amount: Number(tx.amount),
+                isPaid: tx.is_paid,
+              }))
+            : []
+        }
+      />
 
       <InvoiceImportDialog
         account={importTarget}
