@@ -1072,16 +1072,18 @@ export async function getDashboardStats(options?: {
   const countsAsSpent = (tx: RecurringExpandableTransaction) =>
     tx.type === "expense" && !isPreviousImportedInstallment(tx.notes);
 
-  const income = monthTx
-    .filter((tx) => tx.type === "income")
+  const pendingIncome = monthTx
+    .filter((tx) => tx.type === "income" && !tx.is_paid)
     .reduce((sum, tx) => sum + Number(tx.amount), 0);
+
+  const receivedIncome = monthTx
+    .filter((tx) => tx.type === "income" && tx.is_paid)
+    .reduce((sum, tx) => sum + Number(tx.amount), 0);
+
+  const income = pendingIncome + receivedIncome;
 
   const expense = monthTx
     .filter(countsAsSpent)
-    .reduce((sum, tx) => sum + Number(tx.amount), 0);
-
-  const pendingIncome = monthTx
-    .filter((tx) => tx.type === "income" && !tx.is_paid)
     .reduce((sum, tx) => sum + Number(tx.amount), 0);
 
   const pendingExpense = monthTx

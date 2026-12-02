@@ -3,7 +3,7 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
-  Sparkles,
+  CreditCard,
   Wallet,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,6 +18,22 @@ type DashboardStats = Awaited<
 >;
 
 export function DashboardView({ stats }: { stats: DashboardStats }) {
+  const creditAccounts = stats.accounts.filter(
+    (account) => account.type === "credit"
+  );
+  const cashAccounts = stats.accounts.filter(
+    (account) => account.type !== "credit"
+  );
+  const creditUsed = creditAccounts.reduce((sum, account) => {
+    const limit = Number(account.credit_limit ?? 0);
+    const available = Number(account.available_limit ?? 0);
+    const used =
+      limit > 0
+        ? Math.max(0, limit - available)
+        : Math.abs(Math.min(0, account.current_balance));
+    return sum + used;
+  }, 0);
+
   const metrics = [
     {
       label: "Saldo atual",
@@ -25,16 +41,6 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       href: "/accounts",
       icon: Wallet,
       iconWrap: "bg-sky-100 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300",
-      amountTone: "auto" as const,
-      signed: false,
-    },
-    {
-      label: "Saldo previsto",
-      value: stats.projectedBalance,
-      href: "/transactions",
-      icon: Sparkles,
-      iconWrap:
-        "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
       amountTone: "auto" as const,
       signed: false,
     },
@@ -49,6 +55,16 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       signed: false,
     },
     {
+      label: "Cartão de crédito",
+      value: creditUsed,
+      href: "/cards",
+      icon: CreditCard,
+      iconWrap:
+        "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
+      amountTone: "expense" as const,
+      signed: false,
+    },
+    {
       label: "Despesas",
       value: stats.expense,
       href: "/transactions?tipo=despesas",
@@ -59,13 +75,6 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       signed: false,
     },
   ];
-
-  const creditAccounts = stats.accounts.filter(
-    (account) => account.type === "credit"
-  );
-  const cashAccounts = stats.accounts.filter(
-    (account) => account.type !== "credit"
-  );
 
   return (
     <div className="space-y-6">
