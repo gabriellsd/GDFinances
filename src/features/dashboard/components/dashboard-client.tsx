@@ -58,7 +58,7 @@ export function DashboardClient({
         </div>
       ) : null}
       <DashboardView
-        key={`${financeMonth.year}-${financeMonth.month}-${stats.income}-${stats.expense}-${stats.projectedBalance}-${stats.totalBalance}`}
+        key={`${financeMonth.year}-${financeMonth.month}-${stats.income}-${stats.expense}-${stats.creditCardMonth}-${stats.totalBalance}`}
         stats={stats}
       />
     </div>

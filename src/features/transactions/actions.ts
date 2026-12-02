@@ -1092,6 +1092,15 @@ export async function getDashboardStats(options?: {
 
   const projectedBalance = totalBalance + pendingIncome - pendingExpense;
 
+  const creditCardMonth = monthTx
+    .filter(
+      (tx) =>
+        tx.type === "expense" &&
+        !isPreviousImportedInstallment(tx.notes) &&
+        creditAccountIds.has(tx.account_id)
+    )
+    .reduce((sum, tx) => sum + Number(tx.amount), 0);
+
   const creditCardDebt = monthTx
     .filter(
       (tx) =>
@@ -1145,6 +1154,7 @@ export async function getDashboardStats(options?: {
     expense,
     expenseTotal: expense,
     savings: income - expense,
+    creditCardMonth,
     creditCardDebt,
     expensesByCategory: aggregateByCategory("expense", "#ef4444"),
     incomeByCategory: aggregateByCategory("income", "#22c55e"),

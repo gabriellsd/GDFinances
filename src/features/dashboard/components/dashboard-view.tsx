@@ -24,16 +24,6 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
   const cashAccounts = stats.accounts.filter(
     (account) => account.type !== "credit"
   );
-  const creditUsed = creditAccounts.reduce((sum, account) => {
-    const limit = Number(account.credit_limit ?? 0);
-    const available = Number(account.available_limit ?? 0);
-    const used =
-      limit > 0
-        ? Math.max(0, limit - available)
-        : Math.abs(Math.min(0, account.current_balance));
-    return sum + used;
-  }, 0);
-
   const metrics = [
     {
       label: "Saldo atual",
@@ -56,7 +46,7 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
     },
     {
       label: "Cartão de crédito",
-      value: creditUsed,
+      value: stats.creditCardMonth,
       href: "/cards",
       icon: CreditCard,
       iconWrap:
