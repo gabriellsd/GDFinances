@@ -13,7 +13,11 @@ import {
   isPreviousImportedInstallment,
   PREVIOUS_INSTALLMENT_NOTE,
 } from "@/lib/invoice-import";
-import type { Transaction } from "@/types";
+import {
+  inferPaymentMethodFromDescription,
+  shortenTransactionDescription,
+} from "@/lib/transaction-description";
+import type { PaymentMethod, Transaction } from "@/types";
 import {
   syncCashBalancesFromTransactions,
   syncCreditBalancesFromTransactions,
@@ -402,6 +406,7 @@ export async function importBankStatement(input: {
     description: string;
     amount: number;
     type: "income" | "expense";
+    paymentMethod?: PaymentMethod | null;
   }[];
 }): Promise<ActionResult<{ inserted: number; skipped: number }>> {
   try {
@@ -453,8 +458,14 @@ export async function importBankStatement(input: {
       return { success: true, data: { inserted: 0, skipped: lines.length } };
     }
 
-    const paymentMethod = getDefaultPaymentMethod(
-      account.type as "checking" | "savings" | "wallet" | "cash" | "investment" | "international"
+    const fallbackMethod = getDefaultPaymentMethod(
+      account.type as
+        | "checking"
+        | "savings"
+        | "wallet"
+        | "cash"
+        | "investment"
+        | "international"
     );
 
     const rows = fresh.map((line) => ({
@@ -466,7 +477,7 @@ export async function importBankStatement(input: {
       date: line.date,
       description: line.description,
       notes: "Importado do extrato",
-      payment_method: paymentMethod,
+      payment_method: line.paymentMethod ?? fallbackMethod,
       is_paid: true,
       is_recurring: false,
       installment_count: null,
@@ -496,6 +507,7 @@ function sanitizeBankStatementLines(
     description: string;
     amount: number;
     type: "income" | "expense";
+    paymentMethod?: PaymentMethod | null;
   }[]
 ) {
   const seen = new Set<string>();
@@ -504,6 +516,7 @@ function sanitizeBankStatementLines(
     description: string;
     amount: number;
     type: "income" | "expense";
+    paymentMethod: PaymentMethod | null;
   }[] = [];
 
   for (const line of lines.slice(0, 400)) {
@@ -523,15 +536,20 @@ function sanitizeBankStatementLines(
     const amount = Math.round(Number(line.amount) * 100) / 100;
     if (!Number.isFinite(amount) || amount <= 0 || amount > 10_000_000) continue;
 
-    const description = String(line.description ?? "")
+    const rawDescription = String(line.description ?? "")
       .replace(/\s+/g, " ")
       .trim()
-      .slice(0, 180) || "Lançamento";
+      .slice(0, 180);
+    const description =
+      shortenTransactionDescription(rawDescription) || "Lançamento";
+    const paymentMethod =
+      line.paymentMethod ??
+      inferPaymentMethodFromDescription(rawDescription);
 
     const key = `${type}|${invoiceLineKey(date, description, amount)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    clean.push({ date, description, amount, type });
+    clean.push({ date, description, amount, type, paymentMethod });
   }
 
   return clean;

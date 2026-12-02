@@ -1,4 +1,8 @@
-import { shortenTransactionDescription } from "@/lib/transaction-description";
+import {
+  inferPaymentMethodFromDescription,
+  shortenTransactionDescription,
+} from "@/lib/transaction-description";
+import type { PaymentMethod } from "@/types";
 
 export type InvoiceLine = {
   date: string;
@@ -70,6 +74,7 @@ const SKIP_DESCRIPTION =
 
 export type BankStatementLine = InvoiceLine & {
   type: "income" | "expense";
+  paymentMethod: PaymentMethod | null;
 };
 
 export function parseInvoiceStatement(raw: string): InvoiceLine[] {
@@ -87,15 +92,16 @@ export function parseBankStatement(raw: string): BankStatementLine[] {
     const amount = roundMoney(Math.abs(line.amount));
     if (amount <= 0 || amount > 10_000_000) continue;
 
+    const originalDescription = line.description || "Lançamento";
     const description =
-      shortenTransactionDescription(line.description || "Lançamento") ||
-      "Lançamento";
+      shortenTransactionDescription(originalDescription) || "Lançamento";
     const type: "income" | "expense" =
       line.credit || line.amount > 0 ? "income" : "expense";
+    const paymentMethod = inferPaymentMethodFromDescription(originalDescription);
     const key = `${line.date}|${type}|${description.toLowerCase()}|${amount.toFixed(2)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push({ date: line.date, description, amount, type });
+    result.push({ date: line.date, description, amount, type, paymentMethod });
   }
 
   return result.slice(0, 400);

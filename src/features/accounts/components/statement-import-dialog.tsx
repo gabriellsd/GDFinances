@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { importBankStatement } from "@/features/transactions/actions";
 import { parseBankStatement } from "@/lib/invoice-import";
+import { paymentMethodLabels } from "@/lib/labels";
 import { formatCurrency } from "@/utils/format";
 import type { AccountWithCredit } from "@/types";
 
@@ -199,6 +200,9 @@ export function StatementImportDialog({
                       <p className="text-xs text-muted-foreground">
                         {formatStatementDate(line.date)} ·{" "}
                         {line.type === "income" ? "Receita" : "Despesa"}
+                        {line.paymentMethod
+                          ? ` · ${paymentMethodLabels[line.paymentMethod]}`
+                          : ""}
                       </p>
                     </div>
                     <span

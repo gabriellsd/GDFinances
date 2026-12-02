@@ -1,10 +1,14 @@
+import type { PaymentMethod } from "@/types";
+
 const DOCUMENT_MASK =
   /^(•••\.\d{3}\.\d{3}-••|\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}|\d{3}\.\d{3}\.\d{3}-\d{2})$/i;
 const BANK_TAIL =
   /\b(ag[eê]ncia|conta|banco|ispb|nu pagamentos|bco |caixa economica|ita[uú] unibanco)\b/i;
 const REDUNDANT_SUFFIX = /\s*\((transfer[eê]ncia\s+(enviada|recebida)|pix)\)\s*$/i;
+const PAYMENT_IN_TEXT =
+  /\b(pelo\s+pix|via\s+pix|com\s+pix|no\s+pix|pelo\s+d[eé]bito|via\s+d[eé]bito|pelo\s+cr[eé]dito|via\s+cr[eé]dito|pelo\s+boleto|via\s+ted|via\s+doc)\b/gi;
 
-/** Mostra só o essencial da descrição bancária, sem CPF, CNPJ, agência e conta. */
+/** Mostra só o essencial da descrição bancária, sem CPF, CNPJ, agência, conta e forma de pagamento. */
 export function shortenTransactionDescription(
   description: string | null | undefined
 ) {
@@ -17,9 +21,16 @@ export function shortenTransactionDescription(
     .map((part) => part.trim())
     .filter(Boolean);
 
-  if (parts.length <= 1) return withoutSuffix;
+  if (parts.length === 0) return "";
 
-  const kept: string[] = [parts[0]];
+  const action = parts[0]
+    .replace(PAYMENT_IN_TEXT, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (parts.length === 1) return action || withoutSuffix;
+
+  const kept: string[] = action ? [action] : [];
   for (const part of parts.slice(1)) {
     if (DOCUMENT_MASK.test(part)) break;
     if (BANK_TAIL.test(part)) break;
@@ -31,4 +42,20 @@ export function shortenTransactionDescription(
   }
 
   return kept.filter(Boolean).join(" - ").slice(0, 180);
+}
+
+/** Extrai a forma de pagamento embutida na descrição do extrato. */
+export function inferPaymentMethodFromDescription(
+  description: string | null | undefined
+): PaymentMethod | null {
+  const text = (description ?? "").toLowerCase();
+  if (!text) return null;
+  if (/\bpix\b/.test(text)) return "pix";
+  if (/\bboleto\b/.test(text)) return "boleto";
+  if (/\bted\b/.test(text)) return "ted";
+  if (/\bdoc\b/.test(text)) return "doc";
+  if (/\bd[eé]bito\b/.test(text)) return "debit";
+  if (/\bcr[eé]dito\b/.test(text)) return "credit";
+  if (/\bdinheiro\b|\bcash\b/.test(text)) return "cash";
+  return null;
 }
