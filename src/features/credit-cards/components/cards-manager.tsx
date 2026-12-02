@@ -129,54 +129,48 @@ function toISODate(date: Date) {
   return `${year}-${month}-${day}`;
 }
 
+function addDays(date: Date, days: number) {
+  return new Date(
+    date.getFullYear(),
+    date.getMonth(),
+    date.getDate() + days,
+    12,
+    0,
+    0,
+    0
+  );
+}
+
 /**
- * Ciclos pelo dia de fechamento:
- * - Fechada: do dia após o fechamento anterior até o último fechamento
- * - Aberta: do dia após o último fechamento até o próximo fechamento
+ * O dia de fechamento já entra na fatura seguinte.
+ * Ex.: fecha dia 5 → a fatura que vence em dezembro vai de 5/nov a 4/dez.
+ * Compras do dia 5 em diante ficam para o mês seguinte.
  */
 function getInvoiceCycles(closingDay: number, dueDay: number, now = new Date()) {
   const year = now.getFullYear();
   const month = now.getMonth();
   const day = now.getDate();
 
-  const lastClosing =
+  const openStart =
     day >= closingDay
       ? dateAtDay(year, month, closingDay)
       : dateAtDay(year, month - 1, closingDay);
-
-  const prevClosing = dateAtDay(
-    lastClosing.getFullYear(),
-    lastClosing.getMonth() - 1,
-    closingDay
-  );
-
-  const closedStart = new Date(
-    prevClosing.getFullYear(),
-    prevClosing.getMonth(),
-    prevClosing.getDate() + 1,
-    12,
-    0,
-    0,
-    0
-  );
-  const closedEnd = lastClosing;
-
-  const openStart = new Date(
-    lastClosing.getFullYear(),
-    lastClosing.getMonth(),
-    lastClosing.getDate() + 1,
-    12,
-    0,
-    0,
-    0
-  );
   const nextClosing = dateAtDay(
-    lastClosing.getFullYear(),
-    lastClosing.getMonth() + 1,
+    openStart.getFullYear(),
+    openStart.getMonth() + 1,
     closingDay
   );
+  const openEnd = addDays(nextClosing, -1);
 
-  function dueAfterClosing(closing: Date) {
+  const closedStart = dateAtDay(
+    openStart.getFullYear(),
+    openStart.getMonth() - 1,
+    closingDay
+  );
+  const closedEnd = addDays(openStart, -1);
+
+  function dueForCycleEnd(cycleEnd: Date) {
+    const closing = addDays(cycleEnd, 1);
     if (dueDay >= closingDay) {
       return dateAtDay(closing.getFullYear(), closing.getMonth(), dueDay);
     }
@@ -187,12 +181,12 @@ function getInvoiceCycles(closingDay: number, dueDay: number, now = new Date()) 
     closed: {
       start: closedStart,
       end: closedEnd,
-      dueDate: dueAfterClosing(closedEnd),
+      dueDate: dueForCycleEnd(closedEnd),
     },
     open: {
       start: openStart,
-      end: nextClosing,
-      dueDate: dueAfterClosing(nextClosing),
+      end: openEnd,
+      dueDate: dueForCycleEnd(openEnd),
     },
   };
 }
