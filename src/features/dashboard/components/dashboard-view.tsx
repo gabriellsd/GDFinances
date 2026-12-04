@@ -170,20 +170,24 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
     },
     {
       label: "Receitas",
-      value: stats.income,
+      // Valor grande = já recebido; pendente só no subtítulo.
+      value: stats.receivedIncome,
       href: "/transactions?tipo=receitas",
       icon: ArrowUpRight,
       iconWrap:
         "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
       amountTone: "income" as const,
       hint:
-        stats.pendingIncome > 0
+        stats.pendingIncome > 0.004
           ? `${formatCurrency(stats.pendingIncome)} a receber`
-          : `${formatCurrency(stats.receivedIncome)} recebidas`,
+          : "Tudo recebido",
+      hintTone:
+        stats.pendingIncome > 0.004 ? ("income" as const) : ("muted" as const),
     },
     {
       label: "Despesas",
-      value: stats.expense,
+      // Valor grande = já pago (caixa + fatura, sem duplicar Pagamento de fatura).
+      value: stats.paidExpense,
       href: "/transactions?tipo=despesas",
       icon: ArrowDownRight,
       iconWrap:
@@ -192,9 +196,13 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       hint:
         stats.expense <= 0
           ? "Nenhuma despesa no mês"
-          : stats.pendingExpense > 0
+          : stats.pendingExpense > 0.004
             ? `${formatCurrency(stats.pendingExpense)} a pagar`
-            : `${formatCurrency(stats.paidExpense)} pagas`,
+            : "Tudo pago",
+      hintTone:
+        stats.pendingExpense > 0.004
+          ? ("expense" as const)
+          : ("muted" as const),
     },
     {
       label: "Cartão de crédito",
@@ -277,7 +285,16 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
                       signed={false}
                       className="text-lg font-bold tracking-tight"
                     />
-                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                    <p
+                      className={cn(
+                        "mt-0.5 truncate text-[11px]",
+                        "hintTone" in metric && metric.hintTone === "expense"
+                          ? "text-destructive"
+                          : "hintTone" in metric && metric.hintTone === "income"
+                            ? "text-success"
+                            : "text-muted-foreground"
+                      )}
+                    >
                       {metric.hint}
                     </p>
                   </div>

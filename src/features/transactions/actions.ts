@@ -2211,8 +2211,11 @@ export async function getDashboardStats(options?: {
   const countsAsSpent = (tx: RecurringExpandableTransaction) =>
     tx.type === "expense" && !isPreviousImportedInstallment(tx.notes);
 
+  // Pagamento de fatura já está na fatura do cartão — não somar de novo no caixa.
   const isCashExpense = (tx: RecurringExpandableTransaction) =>
-    countsAsSpent(tx) && !creditAccountIds.has(tx.account_id);
+    countsAsSpent(tx) &&
+    !creditAccountIds.has(tx.account_id) &&
+    !isCreditInvoicePaymentDescription(tx.description);
 
   const pendingIncome = monthTx
     .filter((tx) => tx.type === "income" && !tx.is_paid)
