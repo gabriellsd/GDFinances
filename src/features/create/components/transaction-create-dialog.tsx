@@ -16,6 +16,7 @@ import {
   Loader2,
   Paperclip,
   Plus,
+  Wallet,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,13 +47,23 @@ import { parseCurrencyDigits } from "@/components/ui/currency-input";
 import {
   ACCOUNT_COLORS,
   getUnusedColor,
-  paymentMethodLabels,
   transactionRecurrenceLabels,
 } from "@/lib/labels";
+import { dateAtDay, toISODate } from "@/lib/credit-invoice";
+import {
+  getPaymentMethodColor,
+  getPaymentMethodLabel,
+} from "@/lib/payment-methods";
 import { formatCurrency, formatDate } from "@/utils/format";
 import {
+  composeDescriptionWithBank,
+  transactionCounterpartyBank,
+  transactionDisplayTitle,
+} from "@/lib/transaction-description";
+import {
+  convertTransactionToInstallments,
+  countRelatedTransactions,
   createTransaction,
-  updateTransaction,
   updateTransactionWithScope,
   type TransactionEditScope,
 } from "@/features/transactions/actions";
@@ -61,9 +72,14 @@ import {
   createCategory,
   listCategories,
 } from "@/features/categories/actions";
+import {
+  listPaymentMethods,
+  type PaymentMethodListItem,
+} from "@/features/payment-methods/actions";
 import { MiniMonthCalendar } from "@/features/create/components/mini-month-calendar";
+import { CategoryIcon } from "@/lib/category-icons";
 import { cn } from "@/lib/utils";
-import type { Account, Category, Transaction } from "@/types";
+import type { Account, Category, PaymentMethod, Transaction } from "@/types";
 import type { TransactionInput } from "@/lib/validations/finance";
 
 export type EditableTransaction = Pick<
@@ -74,6 +90,7 @@ export type EditableTransaction = Pick<
   | "account_id"
   | "category_id"
   | "date"
+  | "payment_date"
   | "description"
   | "notes"
   | "payment_method"
@@ -97,20 +114,48 @@ function shiftISO(days: number) {
 }
 
 function formFromTransaction(tx: EditableTransaction): TransactionInput {
+  const due = tx.date.slice(0, 10);
   return {
     type: tx.type as "income" | "expense",
     amount: Number(tx.amount),
     account_id: tx.account_id,
     category_id: tx.category_id,
-    date: tx.date.slice(0, 10),
+    date: due,
+    payment_date: tx.is_paid
+      ? (tx.payment_date ?? due).slice(0, 10)
+      : null,
     description: tx.description ?? "",
     notes: tx.notes ?? "",
     payment_method: tx.payment_method,
     is_paid: tx.is_paid,
-    recurrence: tx.is_recurring ? "fixed" : "once",
+    recurrence:
+      Number(tx.installment_count) >= 2
+        ? "installment"
+        : tx.is_recurring
+          ? "fixed"
+          : "once",
     installment_count: tx.installment_count ?? 1,
     installment_current: tx.installment_current ?? 1,
   };
+}
+
+function dueDateFromAccountDefault(account: Account | undefined) {
+  const day = account?.default_due_day;
+  if (!day) return todayISO();
+  const now = new Date();
+  let year = now.getFullYear();
+  let month = now.getMonth();
+  const candidate = toISODate(dateAtDay(year, month, day));
+  // Se o dia padrão deste mês já passou, usa o próximo mês.
+  if (candidate < todayISO()) {
+    month += 1;
+    if (month > 11) {
+      month = 0;
+      year += 1;
+    }
+    return toISODate(dateAtDay(year, month, day));
+  }
+  return candidate;
 }
 
 function defaultForm(
@@ -118,19 +163,23 @@ function defaultForm(
   account: Account | undefined
 ): TransactionInput {
   const isCreditAccount = account?.type === "credit";
+  const isPaid = !(isCreditAccount && type === "expense");
+  const due = dueDateFromAccountDefault(account);
+  const today = todayISO();
   return {
     type,
     amount: 0,
     account_id: account?.id ?? "",
     category_id: null,
-    date: todayISO(),
+    date: due,
+    payment_date: isPaid ? today : null,
     description: "",
     notes: "",
     payment_method: getDefaultPaymentMethod(
       account?.type,
       isCreditAccount ? "credit" : type === "expense" ? "pix" : null
     ),
-    is_paid: isCreditAccount && type === "expense" ? false : true,
+    is_paid: isPaid,
     recurrence: "once",
     installment_count: isCreditAccount ? 1 : 2,
     installment_current: 1,
@@ -155,12 +204,18 @@ export function TransactionCreateDialog({
   type,
   onOpenChange,
   transaction = null,
+  duplicateFrom = null,
+  preferredAccountId = null,
 }: {
   open: boolean;
   type: "income" | "expense";
   onOpenChange: (open: boolean) => void;
   /** Quando informado, o modal entra em modo edição. */
   transaction?: EditableTransaction | null;
+  /** Prefill para criar uma cópia (modo criação). */
+  duplicateFrom?: EditableTransaction | null;
+  /** Conta pré-selecionada (ex.: atalho no card da conta). */
+  preferredAccountId?: string | null;
 }) {
   const router = useRouter();
   const amountRef = useRef<HTMLInputElement>(null);
@@ -168,11 +223,15 @@ export function TransactionCreateDialog({
   const [loading, setLoading] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [paymentMethods, setPaymentMethods] = useState<
+    PaymentMethodListItem[]
+  >([]);
   const [form, setForm] = useState<TransactionInput>(() =>
     defaultForm(type, undefined)
   );
   const [amountDigits, setAmountDigits] = useState("");
   const [datePreset, setDatePreset] = useState<DatePreset>("today");
+  const [showCalendar, setShowCalendar] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
   const [showAmountError, setShowAmountError] = useState(false);
   const [keepOpenAfterSave, setKeepOpenAfterSave] = useState(false);
@@ -186,13 +245,11 @@ export function TransactionCreateDialog({
   const [editScope, setEditScope] =
     useState<TransactionEditScope>("current");
   const [pendingCreateAnother, setPendingCreateAnother] = useState(false);
+  const [descriptionLabel, setDescriptionLabel] = useState("");
+  const [counterpartyBank, setCounterpartyBank] = useState<string | null>(null);
 
   const isEditing = Boolean(transaction);
-  const isSeriesEdit = Boolean(
-    transaction &&
-      (transaction.is_recurring ||
-        (Number(transaction.installment_count ?? 0) >= 2))
-  );
+  const isDuplicating = Boolean(duplicateFrom) && !isEditing;
   const accent =
     type === "expense"
       ? {
@@ -218,7 +275,8 @@ export function TransactionCreateDialog({
     if (!open) return;
     let cancelled = false;
     setLoading(true);
-    setShowDetails(isEditing);
+    setShowDetails(false);
+    setShowCalendar(false);
     setShowAmountError(false);
     setAmountDigits("");
     setKeepOpenAfterSave(false);
@@ -226,18 +284,40 @@ export function TransactionCreateDialog({
     setNewCategoryName("");
     setScopeOpen(false);
 
-    void Promise.all([listAccounts(), listCategories()]).then(
-      ([nextAccounts, nextCategories]) => {
+    void Promise.all([
+      listAccounts(),
+      listCategories(),
+      listPaymentMethods(),
+    ]).then(([nextAccounts, nextCategories, nextPaymentMethods]) => {
         if (cancelled) return;
         setAccounts(nextAccounts);
         setCategories(nextCategories);
-        if (transaction) {
-          const nextForm = formFromTransaction(transaction);
-          setForm(nextForm);
+        setPaymentMethods(nextPaymentMethods);
+        const source = transaction ?? duplicateFrom;
+        if (source) {
+          const nextForm = formFromTransaction(source);
+          const title =
+            transactionDisplayTitle(nextForm.description) ||
+            nextForm.description ||
+            "";
+          const bank = transactionCounterpartyBank(nextForm.description);
+          setDescriptionLabel(title);
+          setCounterpartyBank(bank);
+          setForm({
+            ...nextForm,
+            description: composeDescriptionWithBank(title, bank),
+          });
           setDatePreset(resolveDatePreset(nextForm.date));
         } else {
-          setForm(defaultForm(type, nextAccounts[0]));
-          setDatePreset("today");
+          setDescriptionLabel("");
+          setCounterpartyBank(null);
+          const preferred =
+            (preferredAccountId
+              ? nextAccounts.find((account) => account.id === preferredAccountId)
+              : null) ?? nextAccounts[0];
+          const nextForm = defaultForm(type, preferred);
+          setForm(nextForm);
+          setDatePreset(resolveDatePreset(nextForm.date));
         }
         setNewCategoryColor(firstFreeCategoryColor(nextCategories));
         setLoading(false);
@@ -248,7 +328,7 @@ export function TransactionCreateDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, type, transaction?.id, isEditing]);
+  }, [open, type, transaction?.id, duplicateFrom?.id, isEditing, preferredAccountId]);
 
   const selectedAccount = useMemo(
     () => accounts.find((account) => account.id === form.account_id),
@@ -259,20 +339,50 @@ export function TransactionCreateDialog({
     [categories, form.category_id]
   );
   const isCreditFlow = selectedAccount?.type === "credit";
-  const availablePaymentMethods = useMemo(
-    () => getPaymentMethodsForAccountType(selectedAccount?.type),
-    [selectedAccount?.type]
-  );
+  const availablePaymentMethods = useMemo(() => {
+    const allowed = new Set<string>(
+      getPaymentMethodsForAccountType(selectedAccount?.type)
+    );
+    return paymentMethods.filter(
+      (method) => allowed.has(method.slug) || !method.is_system
+    );
+  }, [selectedAccount?.type, paymentMethods]);
   const creditInstallmentCount = Number(form.installment_count) || 1;
   const willSplitInstallments =
     !isEditing &&
     ((isCreditFlow && creditInstallmentCount >= 2) ||
       form.recurrence === "installment");
 
-  const filteredCategories = useMemo(
-    () => categories.filter((category) => category.type === form.type),
-    [categories, form.type]
-  );
+  const filteredCategories = useMemo(() => {
+    const ofType = categories.filter((category) => category.type === form.type);
+    const byParent = new Map<string | null, Category[]>();
+    for (const category of ofType) {
+      const key = category.parent_id;
+      const list = byParent.get(key) ?? [];
+      list.push(category);
+      byParent.set(key, list);
+    }
+    for (const list of byParent.values()) {
+      list.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+    }
+
+    const ordered: Array<Category & { depth: number }> = [];
+    const walk = (parentId: string | null, depth: number) => {
+      for (const child of byParent.get(parentId) ?? []) {
+        ordered.push({ ...child, depth });
+        walk(child.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+
+    const seen = new Set(ordered.map((item) => item.id));
+    for (const category of ofType) {
+      if (!seen.has(category.id)) {
+        ordered.push({ ...category, depth: category.parent_id ? 1 : 0 });
+      }
+    }
+    return ordered;
+  }, [categories, form.type]);
 
   const usedCategoryColors = useMemo(() => {
     const used = new Set(
@@ -301,7 +411,7 @@ export function TransactionCreateDialog({
   const installmentPreview = useMemo(() => {
     if (!willSplitInstallments) return null;
     const count =
-      form.recurrence === "installment" && !isCreditFlow
+      form.recurrence === "installment"
         ? Number(form.installment_count) || 0
         : creditInstallmentCount;
     if (count < 2 || !form.amount) return null;
@@ -315,7 +425,6 @@ export function TransactionCreateDialog({
     form.recurrence,
     form.installment_count,
     form.amount,
-    isCreditFlow,
     creditInstallmentCount,
   ]);
 
@@ -323,12 +432,22 @@ export function TransactionCreateDialog({
 
   function setDateFromPreset(preset: Exclude<DatePreset, "other">) {
     setDatePreset(preset);
-    if (preset === "today")
-      setForm((current) => ({ ...current, date: todayISO() }));
-    if (preset === "yesterday")
-      setForm((current) => ({ ...current, date: shiftISO(-1) }));
-    if (preset === "dayBefore")
-      setForm((current) => ({ ...current, date: shiftISO(-2) }));
+    setShowCalendar(false);
+    const nextDate =
+      preset === "today"
+        ? todayISO()
+        : preset === "yesterday"
+          ? shiftISO(-1)
+          : shiftISO(-2);
+    setForm((current) => ({
+      ...current,
+      date: nextDate,
+      payment_date:
+        current.is_paid &&
+        (!current.payment_date || current.payment_date === current.date)
+          ? nextDate
+          : current.payment_date,
+    }));
   }
 
   function pickFreeCategoryColor() {
@@ -337,9 +456,12 @@ export function TransactionCreateDialog({
 
   function resetForNew() {
     setForm(defaultForm(type, accounts[0]));
+    setDescriptionLabel("");
+    setCounterpartyBank(null);
     setAmountDigits("");
     setDatePreset("today");
     setShowDetails(false);
+    setShowCalendar(false);
     setShowAmountError(false);
     setQuickCategoryOpen(false);
     setNewCategoryName("");
@@ -366,7 +488,8 @@ export function TransactionCreateDialog({
         type: form.type,
         color: newCategoryColor,
         monthly_limit: null,
-        icon: null,
+        icon: "receipt",
+        parent_id: null,
       });
 
       if (result.error || !result.data) {
@@ -404,14 +527,36 @@ export function TransactionCreateDialog({
       return;
     }
 
-    if (transaction && isSeriesEdit) {
-      setPendingCreateAnother(createAnother);
-      setEditScope("current");
-      setScopeOpen(true);
+    if (!transaction) {
+      runSave(createAnother, "current");
       return;
     }
 
-    runSave(createAnother, "current");
+    // Avulsa/fixa → parcelada: converte só este lançamento (sem escopo de série).
+    if (
+      form.recurrence === "installment" &&
+      Number(transaction.installment_count) < 2
+    ) {
+      runSave(createAnother, "current");
+      return;
+    }
+
+    setPendingCreateAnother(createAnother);
+    startTransition(async () => {
+      const related = await countRelatedTransactions(transaction.id);
+      if (related.error) {
+        toast.error(related.error);
+        return;
+      }
+      if ((related.data?.count ?? 1) > 1) {
+        setEditScope(
+          Number(transaction.installment_count) >= 2 ? "future" : "current"
+        );
+        setScopeOpen(true);
+        return;
+      }
+      runSave(createAnother, "current");
+    });
   }
 
   function confirmSeriesEdit() {
@@ -423,21 +568,68 @@ export function TransactionCreateDialog({
     setKeepOpenAfterSave(createAnother);
     startTransition(async () => {
       if (transaction) {
+        const description =
+          composeDescriptionWithBank(descriptionLabel, counterpartyBank) ||
+          null;
+        const alreadyInstallment = Number(transaction.installment_count) >= 2;
+        const wantInstallment = form.recurrence === "installment";
+
+        if (wantInstallment && !alreadyInstallment) {
+          const result = await convertTransactionToInstallments(
+            transaction.id,
+            {
+              ...form,
+              type,
+              description,
+              category_id: form.category_id || null,
+              payment_method: form.payment_method || null,
+              recurrence: "installment",
+              installment_count: Math.max(
+                2,
+                Number(form.installment_count) || 2
+              ),
+              installment_current: 1,
+            }
+          );
+
+          if (result.error) {
+            toast.error(result.error);
+            return;
+          }
+
+          toast.success(
+            `${result.data?.count ?? form.installment_count} parcelas criadas`
+          );
+          router.refresh();
+          onOpenChange(false);
+          return;
+        }
+
         const payload: TransactionInput = {
           ...form,
           type,
+          description,
           category_id: form.category_id || null,
           payment_method: form.payment_method || null,
-          recurrence:
-            form.recurrence === "installment" ? "once" : form.recurrence,
-          installment_count: null,
-          installment_current: null,
+          recurrence: wantInstallment
+            ? "once"
+            : form.recurrence === "fixed"
+              ? "fixed"
+              : "once",
+          installment_count: alreadyInstallment
+            ? transaction.installment_count
+            : null,
+          installment_current: alreadyInstallment
+            ? transaction.installment_current
+            : null,
         };
 
-        const result =
-          isSeriesEdit || scope !== "current"
-            ? await updateTransactionWithScope(transaction.id, payload, scope)
-            : await updateTransaction(transaction.id, payload);
+        // Sempre via WithScope: cobre série fixa/parcelada e lançamentos iguais.
+        const result = await updateTransactionWithScope(
+          transaction.id,
+          payload,
+          scope
+        );
 
         if (result.error) {
           toast.error(result.error);
@@ -475,6 +667,9 @@ export function TransactionCreateDialog({
       const result = await createTransaction({
         ...form,
         type,
+        description:
+          composeDescriptionWithBank(descriptionLabel, counterpartyBank) ||
+          null,
         category_id: form.category_id || null,
         payment_method: form.payment_method || null,
         recurrence: shouldSplit ? "installment" : form.recurrence,
@@ -508,25 +703,30 @@ export function TransactionCreateDialog({
   return (
     <>
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92vh] gap-0 overflow-y-auto p-0 sm:max-w-xl">
-        <DialogHeader className="border-b border-border/70 px-5 py-4">
+      <DialogContent className="flex max-h-[min(72vh,720px)] w-[min(920px,calc(100vw-2rem))] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none">
+        <DialogHeader className="shrink-0 border-b border-border/70 px-5 py-4">
           <DialogTitle className="text-xl font-bold">
             {isEditing
               ? type === "income"
                 ? "Editar Receita"
                 : "Editar Despesa"
-              : type === "income"
-                ? "Nova Receita"
-                : "Nova Despesa"}
+              : isDuplicating
+                ? type === "income"
+                  ? "Duplicar Receita"
+                  : "Duplicar Despesa"
+                : type === "income"
+                  ? "Nova Receita"
+                  : "Nova Despesa"}
           </DialogTitle>
         </DialogHeader>
 
         {loading ? (
-          <div className="flex items-center justify-center py-16 text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center py-16 text-muted-foreground">
             <Loader2 className="h-5 w-5 animate-spin" />
           </div>
         ) : (
-          <div className="px-5 pb-5 pt-2">
+          <>
+          <div className="scrollbar-subtle min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-2">
             {/* Valor */}
             <div
               className={cn(
@@ -595,45 +795,57 @@ export function TransactionCreateDialog({
               <Switch
                 checked={form.is_paid}
                 onCheckedChange={(is_paid) =>
-                  setForm((current) => ({ ...current, is_paid }))
+                  setForm((current) => ({
+                    ...current,
+                    is_paid,
+                    payment_date: is_paid
+                      ? current.payment_date || current.date || todayISO()
+                      : null,
+                  }))
                 }
                 className={accent.switch}
               />
             </div>
 
-            {/* Data */}
+            {/* Vencimento */}
             <div className="border-b border-border/70">
               <div className="flex items-center gap-3 py-3.5">
                 <CalendarDays className="h-5 w-5 shrink-0 text-muted-foreground" />
-                <div className="flex flex-1 flex-wrap gap-2">
-                  {(
-                    [
-                      ["today", "Hoje"],
-                      ["yesterday", "Ontem"],
-                      ["dayBefore", "Anteontem"],
-                      ["other", "Outros"],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => {
-                        if (value === "other") {
-                          setDatePreset("other");
-                          return;
-                        }
-                        setDateFromPreset(value);
-                      }}
-                      className={cn(
-                        "rounded-full px-3 py-1 text-sm font-medium transition",
-                        datePreset === value
-                          ? cn(accent.bg, "text-white")
-                          : "bg-secondary text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                <div className="min-w-0 flex-1">
+                  <p className="mb-2 text-xs font-medium text-muted-foreground">
+                    Vencimento
+                  </p>
+                  <div className="flex flex-1 flex-wrap gap-2">
+                    {(
+                      [
+                        ["today", "Hoje"],
+                        ["yesterday", "Ontem"],
+                        ["dayBefore", "Anteontem"],
+                        ["other", "Outros"],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => {
+                          if (value === "other") {
+                            setDatePreset("other");
+                            setShowCalendar(true);
+                            return;
+                          }
+                          setDateFromPreset(value);
+                        }}
+                        className={cn(
+                          "rounded-full px-3 py-1 text-sm font-medium transition",
+                          datePreset === value
+                            ? cn(accent.bg, "text-white")
+                            : "bg-secondary text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -647,17 +859,53 @@ export function TransactionCreateDialog({
                       year: "numeric",
                     })}
                   </p>
-                  <MiniMonthCalendar
-                    value={form.date}
-                    accentClassName={cn(accent.bg, "text-white")}
-                    onChange={(iso) => {
-                      setForm((current) => ({ ...current, date: iso }));
-                      setDatePreset(resolveDatePreset(iso));
-                    }}
-                  />
+                  {showCalendar ? (
+                    <MiniMonthCalendar
+                      value={form.date}
+                      accentClassName={cn(accent.bg, "text-white")}
+                      onChange={(iso) => {
+                        setForm((current) => ({
+                          ...current,
+                          date: iso,
+                          payment_date:
+                            current.is_paid &&
+                            (!current.payment_date ||
+                              current.payment_date === current.date)
+                              ? iso
+                              : current.payment_date,
+                        }));
+                        setDatePreset(resolveDatePreset(iso));
+                      }}
+                    />
+                  ) : null}
                 </div>
               ) : null}
             </div>
+
+            {/* Pagamento */}
+            {form.is_paid ? (
+              <div className="border-b border-border/70 py-3.5">
+                <div className="flex items-center gap-3">
+                  <CalendarDays className="h-5 w-5 shrink-0 text-muted-foreground" />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <Label className="text-xs text-muted-foreground">
+                      Pagamento
+                    </Label>
+                    <Input
+                      type="date"
+                      value={(form.payment_date || form.date).slice(0, 10)}
+                      onChange={(e) =>
+                        setForm((current) => ({
+                          ...current,
+                          payment_date: e.target.value,
+                        }))
+                      }
+                      className="h-10"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : null}
 
             {/* Descrição */}
             <div className="flex items-center gap-3 border-b border-border/70 py-3.5">
@@ -665,14 +913,84 @@ export function TransactionCreateDialog({
               <input
                 className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
                 placeholder="Descrição"
-                value={form.description ?? ""}
-                onChange={(e) =>
+                value={descriptionLabel}
+                onChange={(e) => {
+                  const label = e.target.value;
+                  setDescriptionLabel(label);
                   setForm((current) => ({
                     ...current,
-                    description: e.target.value,
-                  }))
-                }
+                    description: composeDescriptionWithBank(
+                      label,
+                      counterpartyBank
+                    ),
+                  }));
+                }}
               />
+            </div>
+
+            {/* Forma */}
+            <div className="flex items-center gap-3 border-b border-border/70 py-3.5">
+              <Wallet className="h-5 w-5 shrink-0 text-muted-foreground" />
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left outline-none"
+                  >
+                    {form.payment_method &&
+                    availablePaymentMethods.some(
+                      (method) => method.slug === form.payment_method
+                    ) ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-2.5 py-1 text-sm font-medium">
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: getPaymentMethodColor(
+                              form.payment_method,
+                              paymentMethods
+                            ),
+                          }}
+                        />
+                        {getPaymentMethodLabel(
+                          form.payment_method,
+                          paymentMethods
+                        )}
+                      </span>
+                    ) : (
+                      <span className="text-sm text-muted-foreground">Forma</span>
+                    )}
+                    <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="start"
+                  className="max-h-64 w-[var(--radix-dropdown-menu-trigger-width)] min-w-[240px] overflow-y-auto"
+                >
+                  {availablePaymentMethods.map((method) => (
+                    <DropdownMenuItem
+                      key={method.id}
+                      onSelect={() =>
+                        setForm((current) => ({
+                          ...current,
+                          payment_method: method.slug as PaymentMethod,
+                        }))
+                      }
+                      className={cn(
+                        form.payment_method === method.slug && "bg-accent"
+                      )}
+                    >
+                      <span
+                        className="mr-2 inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: method.color }}
+                      />
+                      <span className="truncate">{method.name}</span>
+                      {form.payment_method === method.slug ? (
+                        <Check className="ml-auto h-4 w-4 text-primary" />
+                      ) : null}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             {/* Categoria */}
@@ -687,8 +1005,15 @@ export function TransactionCreateDialog({
                     >
                       {selectedCategory ? (
                         <span className="inline-flex max-w-[85%] items-center gap-2 rounded-full border border-primary/30 bg-primary/5 px-3 py-1 text-sm font-medium text-foreground">
+                          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-secondary/80">
+                            <CategoryIcon
+                              icon={selectedCategory.icon}
+                              color={selectedCategory.color}
+                              size={14}
+                            />
+                          </span>
                           <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            className="h-2 w-2 shrink-0 rounded-full"
                             style={{ backgroundColor: selectedCategory.color }}
                           />
                           <span className="truncate">
@@ -736,9 +1061,24 @@ export function TransactionCreateDialog({
                         )}
                       >
                         <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: category.color }}
-                        />
+                          className="inline-flex shrink-0 items-center gap-2"
+                          style={{ paddingLeft: category.depth * 12 }}
+                        >
+                          {category.depth > 0 ? (
+                            <span className="text-muted-foreground">↳</span>
+                          ) : null}
+                          <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-secondary/70">
+                            <CategoryIcon
+                              icon={category.icon}
+                              color={category.color}
+                              size={14}
+                            />
+                          </span>
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-border/60"
+                            style={{ backgroundColor: category.color }}
+                          />
+                        </span>
                         <span className="truncate">{category.name}</span>
                         {form.category_id === category.id ? (
                           <Check className="ml-auto h-4 w-4 text-primary" />
@@ -828,10 +1168,6 @@ export function TransactionCreateDialog({
                         />
                       </label>
                     </div>
-                    <p className="text-[11px] text-muted-foreground">
-                      Cores já usadas ficam ocultas. Use + para uma cor
-                      personalizada.
-                    </p>
                   </div>
                   <div className="flex justify-end gap-2">
                     <Button
@@ -897,25 +1233,38 @@ export function TransactionCreateDialog({
                         key={account.id}
                         onSelect={() => {
                           const isCredit = account.type === "credit";
-                          setForm((current) => ({
-                            ...current,
-                            account_id: account.id,
-                            // No crédito, "a pagar" = na fatura; "paga" = quitada.
-                            is_paid: isCredit ? false : current.is_paid,
-                            payment_method: getDefaultPaymentMethod(
-                              account.type,
-                              current.payment_method
-                            ),
-                            installment_count: isCredit
-                              ? current.installment_count || 1
-                              : current.recurrence === "installment"
-                                ? current.installment_count || 2
-                                : current.installment_count,
-                            recurrence:
-                              isCredit && current.recurrence === "installment"
-                                ? "once"
-                                : current.recurrence,
-                          }));
+                          const nextDue = isEditing
+                            ? null
+                            : dueDateFromAccountDefault(account);
+                          setForm((current) => {
+                            const nextPaid = isCredit ? false : current.is_paid;
+                            return {
+                              ...current,
+                              account_id: account.id,
+                              // No crédito, "a pagar" = na fatura; "paga" = quitada.
+                              is_paid: nextPaid,
+                              date: nextDue ?? current.date,
+                              payment_date: nextPaid
+                                ? current.payment_date || todayISO()
+                                : null,
+                              payment_method: getDefaultPaymentMethod(
+                                account.type,
+                                current.payment_method
+                              ),
+                              installment_count:
+                                current.recurrence === "installment"
+                                  ? Math.max(
+                                      2,
+                                      Number(current.installment_count) || 2
+                                    )
+                                  : isCredit
+                                    ? current.installment_count || 1
+                                    : current.installment_count,
+                            };
+                          });
+                          if (nextDue) {
+                            setDatePreset(resolveDatePreset(nextDue));
+                          }
                         }}
                         className={cn(
                           form.account_id === account.id && "bg-accent"
@@ -984,24 +1333,34 @@ export function TransactionCreateDialog({
                 <div className="space-y-2">
                   <Label>Natureza</Label>
                   <Select
-                    value={
-                      isCreditFlow && form.recurrence === "installment"
-                        ? "once"
-                        : (form.recurrence ?? "once")
-                    }
-                    onChange={(e) =>
+                    value={form.recurrence ?? "once"}
+                    onChange={(e) => {
+                      const next = e.target
+                        .value as TransactionInput["recurrence"];
+                      const alreadyInstallment =
+                        Number(transaction?.installment_count) >= 2;
+                      // Já parcelado: não troca a natureza por aqui (edita a série).
+                      if (
+                        isEditing &&
+                        alreadyInstallment &&
+                        next !== "installment"
+                      ) {
+                        toast.message(
+                          "Para desfazer o parcelamento, exclua as parcelas futuras."
+                        );
+                        return;
+                      }
                       setForm((current) => ({
                         ...current,
-                        recurrence: e.target
-                          .value as TransactionInput["recurrence"],
+                        recurrence: next,
                         installment_count:
-                          e.target.value === "installment"
-                            ? current.installment_count || 2
+                          next === "installment"
+                            ? Math.max(2, Number(current.installment_count) || 2)
                             : isCreditFlow
                               ? current.installment_count || 1
                               : null,
-                      }))
-                    }
+                      }));
+                    }}
                   >
                     <option value="once">
                       {transactionRecurrenceLabels.once}
@@ -1009,25 +1368,27 @@ export function TransactionCreateDialog({
                     <option value="fixed">
                       {transactionRecurrenceLabels.fixed}
                     </option>
-                    {!isEditing && !isCreditFlow ? (
-                      <option value="installment">
-                        {transactionRecurrenceLabels.installment}
-                      </option>
-                    ) : null}
+                    <option value="installment">
+                      {transactionRecurrenceLabels.installment}
+                    </option>
                   </Select>
                 </div>
 
-                {!isEditing &&
-                !isCreditFlow &&
-                form.recurrence === "installment" ? (
+                {form.recurrence === "installment" &&
+                !(isEditing && Number(transaction?.installment_count) >= 2) ? (
                   <div className="space-y-2">
                     <Label>Parcelas</Label>
                     <Select
-                      value={String(form.installment_count ?? 2)}
+                      value={String(
+                        Math.max(2, Number(form.installment_count) || 2)
+                      )}
                       onChange={(e) =>
                         setForm((current) => ({
                           ...current,
                           installment_count: Number(e.target.value),
+                          ...(isCreditFlow
+                            ? { payment_method: "credit" as const }
+                            : {}),
                         }))
                       }
                     >
@@ -1047,7 +1408,9 @@ export function TransactionCreateDialog({
                   </div>
                 ) : null}
 
-                {!isEditing && isCreditFlow ? (
+                {!isEditing &&
+                isCreditFlow &&
+                form.recurrence !== "installment" ? (
                   <div className="space-y-2">
                     <Label>Parcelas no crédito</Label>
                     <Select
@@ -1077,33 +1440,6 @@ export function TransactionCreateDialog({
                 ) : null}
 
                 <div className="space-y-2">
-                  <Label>Forma de pagamento</Label>
-                  <Select
-                    value={
-                      form.payment_method &&
-                      availablePaymentMethods.includes(form.payment_method)
-                        ? form.payment_method
-                        : (availablePaymentMethods[0] ?? "")
-                    }
-                    onChange={(e) =>
-                      setForm((current) => ({
-                        ...current,
-                        payment_method:
-                          (e.target
-                            .value as TransactionInput["payment_method"]) ||
-                          null,
-                      }))
-                    }
-                  >
-                    {availablePaymentMethods.map((method) => (
-                      <option key={method} value={method}>
-                        {paymentMethodLabels[method]}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-
-                <div className="space-y-2">
                   <Label>Observação</Label>
                   <Textarea
                     value={form.notes ?? ""}
@@ -1119,36 +1455,38 @@ export function TransactionCreateDialog({
               </div>
             ) : null}
 
-            <div className="mt-6 flex items-center justify-end gap-4">
-              {!isEditing ? (
-                <button
-                  type="button"
-                  disabled={!canSave && !keepOpenAfterSave}
-                  onClick={() => submit(true)}
-                  className="text-xs font-semibold uppercase tracking-wide text-muted-foreground transition hover:text-foreground disabled:opacity-40"
-                >
-                  Salvar e criar nova
-                </button>
-              ) : null}
-              <Button
-                type="button"
-                disabled={!canSave}
-                onClick={() => submit(false)}
-                className={cn(
-                  "min-w-[110px] rounded-full uppercase tracking-wide",
-                  type === "expense"
-                    ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                    : "bg-success text-success-foreground hover:bg-success/90"
-                )}
-              >
-                {pending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  "Salvar"
-                )}
-              </Button>
-            </div>
           </div>
+
+          <div className="flex shrink-0 items-center justify-end gap-4 border-t border-border/70 px-5 py-4">
+            {!isEditing ? (
+              <button
+                type="button"
+                disabled={!canSave && !keepOpenAfterSave}
+                onClick={() => submit(true)}
+                className="text-xs font-semibold uppercase tracking-wide text-muted-foreground transition hover:text-foreground disabled:opacity-40"
+              >
+                Salvar e criar nova
+              </button>
+            ) : null}
+            <Button
+              type="button"
+              disabled={!canSave}
+              onClick={() => submit(false)}
+              className={cn(
+                "min-w-[110px] rounded-full uppercase tracking-wide",
+                type === "expense"
+                  ? "bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  : "bg-success text-success-foreground hover:bg-success/90"
+              )}
+            >
+              {pending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                "Salvar"
+              )}
+            </Button>
+          </div>
+          </>
         )}
       </DialogContent>
     </Dialog>
@@ -1158,7 +1496,7 @@ export function TransactionCreateDialog({
         <DialogHeader>
           <DialogTitle>Aplicar alteração em quais lançamentos?</DialogTitle>
           <DialogDescription>
-            Este lançamento faz parte de uma série (fixa ou parcelada). Escolha
+            Existem outros lançamentos iguais (mesma descrição e conta). Escolha
             o alcance da edição.
           </DialogDescription>
         </DialogHeader>
@@ -1174,16 +1512,16 @@ export function TransactionCreateDialog({
               {
                 value: "future" as const,
                 title: "Esta e as próximas",
-                hint: "Inclui os meses/parcelas seguintes",
+                hint: "Inclui as ocorrências seguintes",
               },
               {
                 value: "past" as const,
                 title: "Esta e as anteriores",
-                hint: "Inclui os meses/parcelas anteriores",
+                hint: "Inclui as ocorrências anteriores",
               },
               {
                 value: "all" as const,
-                title: "Todas da série",
+                title: "Todas as iguais",
                 hint: "Anteriores, atual e próximas",
               },
             ] as const

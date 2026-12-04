@@ -1,30 +1,163 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
   CreditCard,
+  RotateCcw,
+  SlidersHorizontal,
   Wallet,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { BankIcon } from "@/components/shared/bank-icon";
+import { Button } from "@/components/ui/button";
 import { MoneyAmount } from "@/components/shared/money-amount";
 import { formatCurrency, formatDate } from "@/utils/format";
 import { CategoryDonutChart } from "@/features/dashboard/components/category-donut-chart";
-import { splitTransactionDescription } from "@/lib/transaction-description";
+import { DashboardLayoutSection } from "@/features/dashboard/components/dashboard-layout-section";
+import {
+  canvasHeightFromLayout,
+  DEFAULT_DASHBOARD_LAYOUT,
+  DASHBOARD_LAYOUT_SLOTS,
+  readDashboardLayout,
+  writeDashboardLayout,
+  type DashboardBox,
+  type DashboardLayout,
+  type DashboardLayoutSlot,
+} from "@/features/dashboard/lib/dashboard-layout";
+import { transactionDisplayTitle } from "@/lib/transaction-description";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 
 type DashboardStats = Awaited<
   ReturnType<typeof import("@/features/transactions/actions").getDashboardStats>
 >;
 
+type TxSummary = DashboardStats["topExpenses"][number];
+
+function TxRow({ tx }: { tx: TxSummary }) {
+  const positive = tx.type === "income";
+  const categoryName =
+    (tx.categories as { name?: string } | null)?.name ?? "";
+  const title =
+    transactionDisplayTitle(tx.description) ||
+    categoryName ||
+    (positive ? "Receita" : "Despesa");
+  const origin =
+    "source" in tx && tx.source === "credit"
+      ? "Cartão"
+      : "source" in tx && tx.source === "cash"
+        ? "Conta"
+        : null;
+
+  return (
+    <div className="flex items-center justify-between gap-3 py-1.5">
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium">{title}</p>
+        <p className="truncate text-xs text-muted-foreground">
+          {[
+            origin,
+            categoryName && title !== categoryName ? categoryName : null,
+            formatDate(tx.date, { day: "2-digit", month: "short" }),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      </div>
+      <MoneyAmount
+        value={Number(tx.amount)}
+        tone={positive ? "income" : "expense"}
+        signed
+        className="shrink-0 text-sm"
+      />
+    </div>
+  );
+}
+
 export function DashboardView({ stats }: { stats: DashboardStats }) {
-  const creditAccounts = stats.accounts.filter(
-    (account) => account.type === "credit"
-  );
-  const cashAccounts = stats.accounts.filter(
-    (account) => account.type !== "credit"
-  );
+  const [adjusting, setAdjusting] = useState(false);
+  const [layout, setLayout] = useState<DashboardLayout>(DEFAULT_DASHBOARD_LAYOUT);
+  const canvasRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setLayout(readDashboardLayout());
+  }, []);
+
+  const updateBox = useCallback((slot: DashboardLayoutSlot, box: DashboardBox) => {
+    setLayout((current) => {
+      const next: DashboardLayout = {
+        freeform: true,
+        boxes: { ...current.boxes, [slot]: box },
+      };
+      writeDashboardLayout(next);
+      return next;
+    });
+  }, []);
+
+  function captureBoxesFromDom(): DashboardLayout {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      return {
+        freeform: true,
+        boxes: structuredClone(DEFAULT_DASHBOARD_LAYOUT.boxes),
+      };
+    }
+
+    const canvasRect = canvas.getBoundingClientRect();
+    const boxes = { ...DEFAULT_DASHBOARD_LAYOUT.boxes };
+
+    for (const slot of DASHBOARD_LAYOUT_SLOTS) {
+      const node = canvas.querySelector(
+        `[data-dashboard-slot="${slot}"]`
+      ) as HTMLElement | null;
+      if (!node) continue;
+      const rect = node.getBoundingClientRect();
+      boxes[slot] = {
+        x: Math.max(0, Math.round(rect.left - canvasRect.left)),
+        y: Math.max(0, Math.round(rect.top - canvasRect.top)),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      };
+    }
+
+    return { freeform: true, boxes };
+  }
+
+  function toggleAdjust() {
+    if (adjusting) {
+      setAdjusting(false);
+      return;
+    }
+    if (!layout.freeform) {
+      const captured = captureBoxesFromDom();
+      writeDashboardLayout(captured);
+      setLayout(captured);
+    }
+    setAdjusting(true);
+  }
+
+  function resetLayout() {
+    const next = structuredClone(DEFAULT_DASHBOARD_LAYOUT);
+    writeDashboardLayout(next);
+    setLayout(next);
+    setAdjusting(false);
+    toast.success("Layout resetado");
+  }
+
+  async function copyLayout() {
+    const payload = JSON.stringify(layout, null, 2);
+    try {
+      await navigator.clipboard.writeText(payload);
+      toast.success("Config do layout copiada");
+    } catch {
+      toast.message(payload);
+    }
+  }
+
+  const freeform = layout.freeform || adjusting;
+
   const metrics = [
     {
       label: "Saldo atual",
@@ -33,7 +166,7 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       icon: Wallet,
       iconWrap: "bg-sky-100 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300",
       amountTone: "auto" as const,
-      signed: false,
+      hint: `Previsto ${formatCurrency(stats.projectedBalance)}`,
     },
     {
       label: "Receitas",
@@ -43,7 +176,10 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       iconWrap:
         "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
       amountTone: "income" as const,
-      signed: false,
+      hint:
+        stats.pendingIncome > 0
+          ? `${formatCurrency(stats.pendingIncome)} a receber`
+          : `${formatCurrency(stats.receivedIncome)} recebidas`,
     },
     {
       label: "Despesas",
@@ -53,7 +189,12 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       iconWrap:
         "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
       amountTone: "expense" as const,
-      signed: false,
+      hint:
+        stats.expense <= 0
+          ? "Nenhuma despesa no mês"
+          : stats.pendingExpense > 0
+            ? `${formatCurrency(stats.pendingExpense)} a pagar`
+            : `${formatCurrency(stats.paidExpense)} pagas`,
     },
     {
       label: "Cartão de crédito",
@@ -63,15 +204,53 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
       iconWrap:
         "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
       amountTone: "expense" as const,
-      signed: false,
+      hint:
+        stats.creditCardDebt > 0
+          ? `${formatCurrency(stats.creditCardDebt)} a pagar no mês`
+          : "Fatura do mês quitada",
     },
   ];
 
   return (
     <div className="space-y-6">
-      <h1 className="text-3xl font-bold tracking-tight text-foreground">
-        Dashboard
-      </h1>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight text-foreground">
+            Dashboard
+          </h1>
+          <p className="mt-1 text-sm capitalize text-muted-foreground">
+            {stats.monthLabel}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {adjusting ? (
+            <>
+              <Button type="button" variant="outline" size="sm" onClick={copyLayout}>
+                Copiar config
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={resetLayout}>
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                Resetar
+              </Button>
+            </>
+          ) : null}
+          <Button
+            type="button"
+            variant={adjusting ? "default" : "outline"}
+            size="sm"
+            onClick={toggleAdjust}
+          >
+            <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+            {adjusting ? "Sair do ajuste" : "Ajustar layout"}
+          </Button>
+        </div>
+      </div>
+
+      <div
+        data-dashboard-layout-config={JSON.stringify(layout)}
+        className="hidden"
+        aria-hidden
+      />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {metrics.map((metric) => {
@@ -95,9 +274,12 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
                     <MoneyAmount
                       value={metric.value}
                       tone={metric.amountTone}
-                      signed={metric.signed}
+                      signed={false}
                       className="text-lg font-bold tracking-tight"
                     />
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {metric.hint}
+                    </p>
                   </div>
                   <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground/70 transition group-hover:text-primary" />
                 </CardContent>
@@ -107,287 +289,118 @@ export function DashboardView({ stats }: { stats: DashboardStats }) {
         })}
       </div>
 
-      <Link
-        href="/reports"
-        className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+      <div
+        ref={canvasRef}
+        className={cn(
+          "relative",
+          freeform ? "w-full" : "space-y-6",
+          adjusting &&
+            "rounded-xl border border-dashed border-primary/40 bg-secondary/20"
+        )}
+        style={
+          freeform
+            ? { minHeight: canvasHeightFromLayout(layout) }
+            : undefined
+        }
       >
-        Meu Desempenho
-        <ArrowRight className="h-4 w-4" />
-      </Link>
+      <div
+        className={cn(!freeform && "grid gap-4 lg:grid-cols-2")}
+      >
+        <DashboardLayoutSection
+          slot="expenseCategories"
+          box={layout.boxes.expenseCategories}
+          freeform={freeform}
+          adjusting={adjusting}
+          onBoxChange={updateBox}
+        >
+          <Card className="border-border/70">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-base font-semibold">
+                Despesas por categoria
+              </CardTitle>
+              <Link
+                href="/categories"
+                className="text-xs font-semibold uppercase tracking-wide text-primary hover:underline"
+              >
+                Ver mais
+              </Link>
+            </CardHeader>
+            <CardContent className="pb-4">
+              <CategoryDonutChart
+                key={`expense-${stats.monthLabel}-${stats.expense}`}
+                data={stats.expensesByCategory}
+                emptyLabel="Sem despesas"
+              />
+            </CardContent>
+          </Card>
+        </DashboardLayoutSection>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card className="border-border/70">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base font-semibold">
-              Despesas por categoria
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="pb-0">
-            <CategoryDonutChart
-              key={`expense-${stats.monthLabel}-${stats.expense}`}
-              data={stats.expensesByCategory}
-              emptyLabel="Sem despesas"
-            />
-          </CardContent>
-          <div className="border-t border-border/70 py-3 text-center">
-            <Link
-              href="/categories"
-              className="text-xs font-semibold uppercase tracking-wide text-primary hover:underline"
-            >
-              Ver mais
-            </Link>
-          </div>
-        </Card>
-
-        <Card className="border-border/70">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base font-semibold">
-              Receitas por categoria
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="pb-0">
-            <CategoryDonutChart
-              key={`income-${stats.monthLabel}-${stats.income}`}
-              data={stats.incomeByCategory}
-              emptyLabel="Sem receitas"
-            />
-          </CardContent>
-          <div className="border-t border-border/70 py-3 text-center">
-            <Link
-              href="/categories"
-              className="text-xs font-semibold uppercase tracking-wide text-primary hover:underline"
-            >
-              Ver mais
-            </Link>
-          </div>
-        </Card>
+        <DashboardLayoutSection
+          slot="incomeCategories"
+          box={layout.boxes.incomeCategories}
+          freeform={freeform}
+          adjusting={adjusting}
+          onBoxChange={updateBox}
+        >
+          <Card className="border-border/70">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-base font-semibold">
+                Receitas por categoria
+              </CardTitle>
+              <Link
+                href="/categories"
+                className="text-xs font-semibold uppercase tracking-wide text-primary hover:underline"
+              >
+                Ver mais
+              </Link>
+            </CardHeader>
+            <CardContent className="pb-4">
+              <CategoryDonutChart
+                key={`income-${stats.monthLabel}-${stats.income}`}
+                data={stats.incomeByCategory}
+                emptyLabel="Sem receitas"
+              />
+            </CardContent>
+          </Card>
+        </DashboardLayoutSection>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card className="border-border/70">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-base font-semibold">
-              Balanço mensal
-            </CardTitle>
-            <Link
-              href="/transactions"
-              className="text-xs font-semibold uppercase tracking-wide text-primary hover:underline"
-            >
-              Ver mais
-            </Link>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex items-center justify-between rounded-xl bg-secondary/70 px-4 py-3">
-              <span className="text-sm text-muted-foreground">Receitas</span>
-              <span className="font-semibold text-success">
-                {formatCurrency(stats.income)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-xl bg-secondary/70 px-4 py-3">
-              <span className="text-sm text-muted-foreground">Despesas</span>
-              <span className="font-semibold text-destructive">
-                {formatCurrency(stats.expenseTotal)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-xl border border-border px-4 py-3">
-              <span className="text-sm font-medium">Resultado</span>
-              <MoneyAmount
-                value={stats.savings}
-                tone="auto"
-                className="text-base font-bold"
-              />
-            </div>
-
-            {stats.recent.length > 0 ? (
-              <div className="space-y-2 pt-2">
-                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                  Últimos lançamentos
-                </p>
-                {stats.recent.slice(0, 4).map((tx) => {
-                  const positive = tx.type === "income";
-                  const categoryName =
-                    (tx.categories as { name?: string } | null)?.name ?? "";
-                  const parsed = splitTransactionDescription(tx.description);
-                  return (
-                    <div
-                      key={tx.id}
-                      className="flex items-center justify-between py-1.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">
-                          {parsed.label ||
-                            categoryName ||
-                            (positive ? "Receita" : "Despesa")}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {parsed.contact
-                            ? `${parsed.contact} · ${formatDate(tx.date)}`
-                            : formatDate(tx.date)}
-                        </p>
-                      </div>
-                      <MoneyAmount
-                        value={Number(tx.amount)}
-                        tone={positive ? "income" : "expense"}
-                        signed
-                        className="text-sm"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            ) : null}
-          </CardContent>
-        </Card>
-
-        <Card className="border-border/70">
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-base font-semibold">
-              Cartões de crédito
-            </CardTitle>
-            <Link
-              href="/cards"
-              className="text-xs font-semibold uppercase tracking-wide text-primary hover:underline"
-            >
-              Ver mais
-            </Link>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {creditAccounts.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                Nenhum cartão cadastrado.{" "}
-                <Link href="/cards" className="text-primary hover:underline">
-                  Criar agora
-                </Link>
-              </p>
-            ) : (
-              <div className="space-y-3">
-                {creditAccounts.map((account) => {
-                  const limit = Number(account.credit_limit ?? 0);
-                  const available = Number(account.available_limit ?? 0);
-                  const used =
-                    limit > 0
-                      ? Math.max(0, limit - available)
-                      : Math.abs(Math.min(0, account.current_balance));
-                  const percent =
-                    limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
-
-                  return (
-                    <Link
-                      key={account.id}
-                      href="/cards"
-                      className="block rounded-2xl border border-border/60 bg-secondary/40 p-4 transition-colors hover:bg-secondary/70"
-                    >
-                      <div className="flex items-start gap-3">
-                        <BankIcon
-                          bank={account.icon}
-                          bankName={account.bank_name}
-                          size={40}
-                          rounded="lg"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="truncate text-sm font-semibold">
-                                {account.name}
-                              </p>
-                              <p className="text-xs text-muted-foreground">
-                                Limite {formatCurrency(limit)}
-                              </p>
-                            </div>
-                            <div className="text-right">
-                              <p className="text-[11px] text-muted-foreground">
-                                Em uso
-                              </p>
-                              <MoneyAmount
-                                value={used}
-                                tone="expense"
-                                className="text-sm font-semibold"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="mt-3 h-2 overflow-hidden rounded-full bg-background/80">
-                            <div
-                              className={cn(
-                                "h-full rounded-full transition-all",
-                                percent >= 90
-                                  ? "bg-destructive"
-                                  : percent >= 70
-                                    ? "bg-amber-500"
-                                    : "bg-primary"
-                              )}
-                              style={{ width: `${percent}%` }}
-                            />
-                          </div>
-
-                          <div className="mt-2 flex items-center justify-between text-xs">
-                            <span className="text-muted-foreground">
-                              Disponível
-                            </span>
-                            <span className="font-medium tabular-nums text-foreground">
-                              {formatCurrency(available)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="space-y-3 border-t border-border/70 pt-4">
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-semibold">Contas</p>
-                <Link
-                  href="/accounts"
-                  className="text-xs font-semibold uppercase tracking-wide text-primary hover:underline"
-                >
-                  Ver mais
-                </Link>
-              </div>
-
-              {cashAccounts.length === 0 ? (
+      <div className={cn(!freeform && "grid gap-4 lg:grid-cols-2")}>
+        <DashboardLayoutSection
+          slot="topExpenses"
+          box={layout.boxes.topExpenses}
+          freeform={freeform}
+          adjusting={adjusting}
+          onBoxChange={updateBox}
+        >
+          <Card className="border-border/70">
+            <CardHeader className="flex flex-row items-center justify-between pb-2">
+              <CardTitle className="text-base font-semibold">
+                Maiores gastos
+              </CardTitle>
+              <Link
+                href="/transactions?tipo=despesas"
+                className="text-xs font-semibold uppercase tracking-wide text-primary hover:underline"
+              >
+                Ver mais
+              </Link>
+            </CardHeader>
+            <CardContent>
+              {stats.topExpenses.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  Nenhuma conta cadastrada.{" "}
-                  <Link
-                    href="/accounts"
-                    className="text-primary hover:underline"
-                  >
-                    Criar agora
-                  </Link>
+                  Sem despesas neste mês.
                 </p>
               ) : (
-                <div className="space-y-2">
-                  {cashAccounts.slice(0, 4).map((account) => (
-                    <Link
-                      key={account.id}
-                      href="/accounts"
-                      className="flex items-center justify-between rounded-xl px-1 py-2 transition-colors hover:bg-secondary/50"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <BankIcon
-                          bank={account.icon}
-                          bankName={account.bank_name}
-                          size={32}
-                          rounded="lg"
-                        />
-                        <p className="truncate text-sm font-medium">
-                          {account.name}
-                        </p>
-                      </div>
-                      <MoneyAmount
-                        value={Number(account.current_balance)}
-                        tone="auto"
-                        className="text-sm font-semibold"
-                      />
-                    </Link>
+                <div className="divide-y divide-border/60">
+                  {stats.topExpenses.map((tx) => (
+                    <TxRow key={tx.id} tx={tx} />
                   ))}
                 </div>
               )}
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        </DashboardLayoutSection>
+      </div>
       </div>
     </div>
   );

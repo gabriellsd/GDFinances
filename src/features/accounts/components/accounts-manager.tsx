@@ -64,6 +64,7 @@ const emptyForm: AccountInput = {
   currency: "BRL",
   initial_balance: 0,
   is_active: true,
+  default_due_day: null,
   card_number: "",
   credit_limit: null,
   closing_day: null,
@@ -157,6 +158,7 @@ export function AccountsManager({
       currency: account.currency,
       initial_balance: Number(account.initial_balance),
       is_active: account.is_active,
+      default_due_day: account.default_due_day ?? null,
       card_number: "",
       credit_limit: null,
       closing_day: null,
@@ -347,12 +349,17 @@ export function AccountsManager({
                       className="text-base font-semibold tracking-tight"
                     />
                   </div>
+                  {account.default_due_day ? (
+                    <p className="px-1 text-xs text-muted-foreground">
+                      Vencimento padrão: dia {account.default_due_day}
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="mt-auto border-t border-border/70 pt-4">
                   <button
                     type="button"
-                    onClick={() => openCreateExpense("expense")}
+                    onClick={() => openCreateExpense("expense", account.id)}
                     className="w-full text-center text-xs font-bold uppercase tracking-wide text-primary hover:underline"
                   >
                     Adicionar despesa
@@ -496,6 +503,38 @@ export function AccountsManager({
                 }
                 placeholder="R$ 0,00"
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="default_due_day">
+                Dia de vencimento padrão
+              </Label>
+              <Select
+                id="default_due_day"
+                value={
+                  form.default_due_day != null
+                    ? String(form.default_due_day)
+                    : ""
+                }
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    default_due_day: e.target.value
+                      ? Number(e.target.value)
+                      : null,
+                  })
+                }
+              >
+                <option value="">Sem padrão</option>
+                {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
+                  <option key={day} value={day}>
+                    Dia {day}
+                  </option>
+                ))}
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Usado como vencimento ao criar despesas nesta conta.
+              </p>
             </div>
 
             <div className="space-y-2">

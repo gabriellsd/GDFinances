@@ -13,6 +13,7 @@ export type InvoiceExpense = {
   category: string | null;
   amount: number;
   isPaid: boolean;
+  isRecurring?: boolean;
 };
 
 type InvoiceSource = {
@@ -24,6 +25,10 @@ type InvoiceSource = {
   description: string | null;
   notes?: string | null;
   is_paid: boolean;
+  is_recurring?: boolean;
+  is_projected?: boolean;
+  installment_current?: number | null;
+  installment_count?: number | null;
   categories?: { name?: string | null } | { name?: string | null }[] | null;
 };
 
@@ -41,6 +46,19 @@ export function toISODate(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+/** Vencimento no mês da data de referência, usando o dia padrão da conta. */
+export function applyDefaultDueDay(
+  referenceISO: string,
+  dueDay: number | null | undefined
+) {
+  const ref = referenceISO.slice(0, 10);
+  if (!dueDay || dueDay < 1 || dueDay > 31) return ref;
+  const year = Number(ref.slice(0, 4));
+  const monthIndex0 = Number(ref.slice(5, 7)) - 1;
+  if (!Number.isFinite(year) || !Number.isFinite(monthIndex0)) return ref;
+  return toISODate(dateAtDay(year, monthIndex0, dueDay));
 }
 
 export function addDays(date: Date, days: number) {
@@ -133,13 +151,49 @@ export function listInvoiceExpenses(
   const from = toISODate(cycle.start);
   const to = toISODate(cycle.end);
 
-  return transactions
-    .filter((tx) => {
-      if (tx.account_id !== accountId || tx.type !== "expense") return false;
-      if (isPreviousImportedInstallment(tx.notes)) return false;
-      const date = tx.date.slice(0, 10);
-      return date >= from && date <= to;
-    })
+  const candidates = transactions.filter((tx) => {
+    if (tx.account_id !== accountId || tx.type !== "expense") return false;
+    if (isPreviousImportedInstallment(tx.notes)) return false;
+    const date = tx.date.slice(0, 10);
+    return date >= from && date <= to;
+  });
+
+  // OFX às vezes repete a mesma parcela no fechamento com centavos diferentes.
+  const groups = new Map<string, InvoiceSource[]>();
+  for (const tx of candidates) {
+    const key = invoiceLineGroupKey(tx);
+    const list = groups.get(key) ?? [];
+    list.push(tx);
+    groups.set(key, list);
+  }
+
+  const deduped: InvoiceSource[] = [];
+  for (const [key, txs] of groups) {
+    if (key.startsWith("id:") || txs.length === 1) {
+      deduped.push(...txs);
+      continue;
+    }
+
+    const kept: InvoiceSource[] = [];
+    for (const tx of txs) {
+      const amount = Number(tx.amount);
+      const nearIndex = kept.findIndex(
+        (item) => Math.abs(Number(item.amount) - amount) <= 0.5
+      );
+      if (nearIndex < 0) {
+        kept.push(tx);
+        continue;
+      }
+      if (
+        scoreInvoiceLine(tx, from) > scoreInvoiceLine(kept[nearIndex], from)
+      ) {
+        kept[nearIndex] = tx;
+      }
+    }
+    deduped.push(...kept);
+  }
+
+  return deduped
     .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
     .map((tx) => {
       const category = Array.isArray(tx.categories)
@@ -152,8 +206,44 @@ export function listInvoiceExpenses(
         category: category?.name ?? null,
         amount: Number(tx.amount),
         isPaid: tx.is_paid,
+        isRecurring: Boolean(tx.is_recurring || tx.is_projected),
       };
     });
+}
+
+function invoiceLineGroupKey(tx: InvoiceSource) {
+  const description = (tx.description ?? "").trim();
+  const parcel =
+    /parcela\s+(\d+)\s*\/\s*(\d+)/i.exec(description) ??
+    /(?:^|[\s\-])(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/.exec(description);
+  if (!parcel) return `id:${tx.id}`;
+
+  const current = Number(parcel[1]);
+  const total = Number(parcel[2]);
+  if (
+    !Number.isInteger(current) ||
+    !Number.isInteger(total) ||
+    current < 1 ||
+    total < 2 ||
+    current > total
+  ) {
+    return `id:${tx.id}`;
+  }
+
+  const base = description
+    .replace(/\s*-\s*parcela\s+\d+\s*\/\s*\d+/i, "")
+    .replace(/\s*-\s*\d{1,2}\s*\/\s*\d{1,2}\s*$/i, "")
+    .trim()
+    .toLowerCase();
+  return `${base}|${current}/${total}`;
+}
+
+function scoreInvoiceLine(tx: InvoiceSource, cycleStart: string) {
+  let score = 0;
+  if (tx.installment_current != null) score += 4;
+  if (tx.installment_count != null) score += 2;
+  if (tx.date.slice(0, 10) !== cycleStart) score += 3;
+  return score;
 }
 
 function dueDateForClosing(closing: Date, closingDay: number, dueDay: number) {

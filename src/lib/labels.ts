@@ -30,6 +30,16 @@ export const paymentMethodLabels: Record<PaymentMethod, string> = {
   doc: "DOC",
 };
 
+export const paymentMethodColors: Record<PaymentMethod, string> = {
+  pix: "#22C55E",
+  debit: "#3B82F6",
+  credit: "#A855F7",
+  cash: "#F59E0B",
+  boleto: "#F97316",
+  ted: "#06B6D4",
+  doc: "#64748B",
+};
+
 export const categoryTypeLabels = {
   income: "Receita",
   expense: "Despesa",

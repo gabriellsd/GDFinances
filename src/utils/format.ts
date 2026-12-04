@@ -32,6 +32,24 @@ export function formatPercent(value: number, locale = "pt-BR") {
   }).format(value / 100);
 }
 
+/** Interpreta YYYY-MM-DD no calendário local (evita UTC → dia anterior no BR). */
+function parseDateValue(value: string | Date) {
+  if (value instanceof Date) return value;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (match) {
+    return new Date(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]),
+      12,
+      0,
+      0,
+      0
+    );
+  }
+  return new Date(value);
+}
+
 export function formatDate(
   value: string | Date,
   options: Intl.DateTimeFormatOptions = {
@@ -41,7 +59,5 @@ export function formatDate(
   },
   locale = "pt-BR"
 ) {
-  return new Intl.DateTimeFormat(locale, options).format(
-    typeof value === "string" ? new Date(value) : value
-  );
+  return new Intl.DateTimeFormat(locale, options).format(parseDateValue(value));
 }

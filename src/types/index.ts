@@ -1,13 +1,13 @@
 import {
   accountTypes,
-  paymentMethods,
   transactionTypes,
   type CurrencyCode,
 } from "@/lib/constants";
 
 export type AccountType = (typeof accountTypes)[number];
 export type TransactionType = (typeof transactionTypes)[number];
-export type PaymentMethod = (typeof paymentMethods)[number];
+/** Slug da forma (padrão: pix, debit...) ou personalizada cadastrada pelo usuário. */
+export type PaymentMethod = string;
 export type { CurrencyCode };
 
 export type Plan = "free" | "premium";
@@ -37,6 +37,8 @@ export interface Account {
   currency: CurrencyCode;
   initial_balance: number;
   current_balance: number;
+  /** Dia do mês padrão para vencimento (contas-caixa). */
+  default_due_day: number | null;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -76,7 +78,10 @@ export interface Transaction {
   amount: number;
   description: string | null;
   notes: string | null;
+  /** Vencimento / data prevista. */
   date: string;
+  /** Data do pagamento efetivo; null se pendente. */
+  payment_date: string | null;
   payment_method: PaymentMethod | null;
   is_paid: boolean;
   is_recurring: boolean;

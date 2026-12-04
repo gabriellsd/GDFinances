@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Loader2, Upload } from "lucide-react";
@@ -40,6 +40,7 @@ export function InvoiceImportDialog({
   const previousCount = expanded.filter((line) => line.slot === "previous").length;
   const futureCount = expanded.filter((line) => line.slot === "future").length;
   const total = lines.reduce((sum, line) => sum + line.amount, 0);
+  const ready = Boolean(fileName) || Boolean(text.trim());
 
   function reset() {
     setText("");
@@ -53,12 +54,20 @@ export function InvoiceImportDialog({
     onOpenChange(false);
   }
 
-  function onFile(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file) return;
+  useEffect(() => {
+    if (!open) return;
+    setText("");
+    setFileName(null);
+    if (fileRef.current) fileRef.current.value = "";
+    const timer = window.setTimeout(() => fileRef.current?.click(), 0);
+    return () => window.clearTimeout(timer);
+  }, [open, account?.id]);
+
+  function readFile(file: File) {
     if (file.size > 2_000_000) {
       toast.error("Arquivo muito grande. Use um CSV ou OFX de até 2 MB.");
-      event.target.value = "";
+      if (fileRef.current) fileRef.current.value = "";
+      if (!ready) onOpenChange(false);
       return;
     }
 
@@ -69,14 +78,30 @@ export function InvoiceImportDialog({
     };
     reader.onerror = () => {
       toast.error("Não foi possível ler o arquivo.");
+      if (!ready) onOpenChange(false);
     };
     reader.readAsText(file);
+  }
+
+  function onFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) {
+      if (!ready) onOpenChange(false);
+      return;
+    }
+    readFile(file);
+  }
+
+  function onFileCancel() {
+    if (!ready) onOpenChange(false);
   }
 
   function confirmImport() {
     if (!account) return;
     if (lines.length === 0) {
-      toast.error("Nenhum lançamento reconhecido. Use CSV ou OFX com data, descrição e valor.");
+      toast.error(
+        "Nenhum lançamento reconhecido. Use CSV ou OFX com data, descrição e valor."
+      );
       return;
     }
 
@@ -117,133 +142,124 @@ export function InvoiceImportDialog({
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) close();
-        else onOpenChange(true);
-      }}
-    >
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Importar fatura</DialogTitle>
-        </DialogHeader>
+    <>
+      <input
+        ref={fileRef}
+        type="file"
+        accept=".csv,.txt,.ofx,.qfx,text/csv,text/plain"
+        className="sr-only"
+        onChange={onFile}
+        onCancel={onFileCancel}
+      />
 
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            {account ? (
-              <>
-                As compras entram como despesas em aberto em{" "}
-                <span className="font-medium text-foreground">{account.name}</span>.
-              </>
-            ) : (
-              "As compras entram como despesas em aberto neste cartão."
-            )}{" "}
-            Aceita CSV, TXT ou OFX.
-          </p>
+      <Dialog
+        open={open && ready}
+        onOpenChange={(next) => {
+          if (!next) close();
+          else onOpenChange(true);
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              Importar fatura
+              {account ? ` · ${account.name}` : ""}
+            </DialogTitle>
+          </DialogHeader>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".csv,.txt,.ofx,.qfx,text/csv,text/plain"
-              className="sr-only"
-              onChange={onFile}
-            />
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => fileRef.current?.click()}
-              disabled={pending}
-            >
-              <Upload className="h-4 w-4" />
-              Escolher arquivo
-            </Button>
-            {fileName ? (
-              <span className="truncate text-sm text-muted-foreground">{fileName}</span>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => fileRef.current?.click()}
+                disabled={pending}
+              >
+                <Upload className="h-4 w-4" />
+                Trocar arquivo
+              </Button>
+              {fileName ? (
+                <span className="truncate text-sm text-muted-foreground">
+                  {fileName}
+                </span>
+              ) : null}
+            </div>
+
+            {text.trim() && lines.length === 0 ? (
+              <p className="text-sm text-destructive" role="alert">
+                Não reconheci lançamentos. O arquivo precisa ter data, descrição
+                e valor.
+              </p>
+            ) : null}
+
+            {lines.length > 0 ? (
+              <div className="overflow-hidden rounded-xl border border-border">
+                <ul className="max-h-52 divide-y divide-border overflow-y-auto">
+                  {lines.map((line) => (
+                    <li
+                      key={`${line.date}-${line.description}-${line.amount}`}
+                      className="flex items-center justify-between gap-3 px-3 py-2 text-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{line.description}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {formatInvoiceDate(line.date)}
+                        </p>
+                      </div>
+                      <span className="shrink-0 tabular-nums">
+                        {formatCurrency(line.amount)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="space-y-1 border-t border-border bg-secondary/40 px-3 py-2 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">
+                      {lines.length === 1
+                        ? "1 lançamento"
+                        : `${lines.length} lançamentos`}
+                    </span>
+                    <span className="font-semibold tabular-nums">
+                      {formatCurrency(total)}
+                    </span>
+                  </div>
+                  {previousCount > 0 || futureCount > 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      {previousCount > 0
+                        ? `${previousCount} parcelas anteriores serão registradas sem entrar no total. `
+                        : ""}
+                      {futureCount > 0
+                        ? `${futureCount} parcelas futuras entram no total. `
+                        : ""}
+                      O que já existir não é alterado.
+                    </p>
+                  ) : null}
+                </div>
+              </div>
             ) : null}
           </div>
 
-          <textarea
-            value={text}
-            onChange={(event) => {
-              setText(event.target.value);
-              setFileName(null);
-            }}
-            disabled={pending}
-            rows={4}
-            placeholder={"Ou cole as linhas da fatura\n02/03/2026;Uber;18,90"}
-            className="flex max-h-28 w-full resize-y rounded-xl border border-input bg-card px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-          />
-
-          {text.trim() && lines.length === 0 ? (
-            <p className="text-sm text-destructive" role="alert">
-              Não reconheci lançamentos. O arquivo precisa ter data, descrição e valor.
-            </p>
-          ) : null}
-
-          {lines.length > 0 ? (
-            <div className="overflow-hidden rounded-xl border border-border">
-              <ul className="max-h-52 divide-y divide-border overflow-y-auto">
-                {lines.map((line) => (
-                  <li
-                    key={`${line.date}-${line.description}-${line.amount}`}
-                    className="flex items-center justify-between gap-3 px-3 py-2 text-sm"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-medium">{line.description}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {formatInvoiceDate(line.date)}
-                      </p>
-                    </div>
-                    <span className="shrink-0 tabular-nums">
-                      {formatCurrency(line.amount)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-              <div className="space-y-1 border-t border-border bg-secondary/40 px-3 py-2 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">
-                    {lines.length === 1
-                      ? "1 lançamento"
-                      : `${lines.length} lançamentos`}
-                  </span>
-                  <span className="font-semibold tabular-nums">
-                    {formatCurrency(total)}
-                  </span>
-                </div>
-                {previousCount > 0 || futureCount > 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    {previousCount > 0
-                      ? `${previousCount} parcelas anteriores serão registradas sem entrar no total. `
-                      : ""}
-                    {futureCount > 0
-                      ? `${futureCount} parcelas futuras entram no total. `
-                      : ""}
-                    O que já existir não é alterado.
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-        </div>
-
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={close} disabled={pending}>
-            Cancelar
-          </Button>
-          <Button
-            type="button"
-            onClick={confirmImport}
-            disabled={pending || lines.length === 0}
-          >
-            {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-            Importar
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={close}
+              disabled={pending}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              onClick={confirmImport}
+              disabled={pending || lines.length === 0}
+            >
+              {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              Importar
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 

@@ -6,6 +6,7 @@ import { CircleHelp, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { mainNav, secondaryNav } from "@/lib/navigation";
 import { useUIStore } from "@/store/ui-store";
+import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
 import { APP_NAME } from "@/lib/constants";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +24,10 @@ import {
 
 export function AppSidebar() {
   const pathname = usePathname();
-  const collapsed = useUIStore((s) => s.sidebarCollapsed);
+  const collapsedStored = useUIStore((s) => s.sidebarCollapsed);
+  const { ready: storeReady } = useFinanceMonthState();
+  // Só aplica collapsed após hidratar o store — senão Tooltips mudam a árvore no SSR.
+  const collapsed = storeReady && collapsedStored;
   const openCreate = useUIStore((s) => s.openCreate);
 
   return (

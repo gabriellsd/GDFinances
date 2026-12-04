@@ -18,11 +18,12 @@ export type CreateIntent =
 export type TransactionColumnKey =
   | "status"
   | "date"
+  | "paymentDate"
   | "description"
-  | "institution"
   | "method"
   | "category"
   | "account"
+  | "installments"
   | "amount"
   | "actions";
 
@@ -30,15 +31,16 @@ export const DEFAULT_TRANSACTION_COLUMN_WIDTHS: Record<
   TransactionColumnKey,
   number
 > = {
-  status: 48,
-  date: 96,
-  description: 160,
-  institution: 112,
-  method: 80,
-  category: 112,
+  status: 56,
+  date: 110,
+  paymentDate: 110,
+  description: 360,
+  method: 100,
+  category: 140,
   account: 140,
-  amount: 96,
-  actions: 64,
+  installments: 88,
+  amount: 152,
+  actions: 80,
 };
 
 interface UIState {
@@ -46,13 +48,17 @@ interface UIState {
   mobileNavOpen: boolean;
   commandOpen: boolean;
   createIntent: CreateIntent;
+  createAccountId: string | null;
   financeMonth: FinanceMonth;
   transactionColumnWidths: Record<TransactionColumnKey, number>;
   toggleSidebar: () => void;
   setSidebarCollapsed: (value: boolean) => void;
   setMobileNavOpen: (value: boolean) => void;
   setCommandOpen: (value: boolean) => void;
-  openCreate: (intent: Exclude<CreateIntent, null>) => void;
+  openCreate: (
+    intent: Exclude<CreateIntent, null>,
+    accountId?: string | null
+  ) => void;
   closeCreate: () => void;
   setFinanceMonth: (year: number, month: number) => void;
   shiftFinanceMonth: (delta: number) => void;
@@ -65,6 +71,7 @@ export const useUIStore = create<UIState>()(
       mobileNavOpen: false,
       commandOpen: false,
       createIntent: null,
+      createAccountId: null,
       financeMonth: currentFinanceMonth(),
       transactionColumnWidths: { ...DEFAULT_TRANSACTION_COLUMN_WIDTHS },
       toggleSidebar: () =>
@@ -72,8 +79,9 @@ export const useUIStore = create<UIState>()(
       setSidebarCollapsed: (value) => set({ sidebarCollapsed: value }),
       setMobileNavOpen: (value) => set({ mobileNavOpen: value }),
       setCommandOpen: (value) => set({ commandOpen: value }),
-      openCreate: (intent) => set({ createIntent: intent }),
-      closeCreate: () => set({ createIntent: null }),
+      openCreate: (intent, accountId = null) =>
+        set({ createIntent: intent, createAccountId: accountId ?? null }),
+      closeCreate: () => set({ createIntent: null, createAccountId: null }),
       setFinanceMonth: (year, month) => {
         const financeMonth = { year, month };
         writeFinanceMonthCookie(financeMonth);
@@ -92,20 +100,19 @@ export const useUIStore = create<UIState>()(
     }),
     {
       name: "gdfinances-ui",
+      // Evita ler localStorage no 1º render do client (quebra useId do Radix no SSR).
+      skipHydration: true,
       partialize: (state) => ({
         sidebarCollapsed: state.sidebarCollapsed,
         financeMonth: state.financeMonth,
-        transactionColumnWidths: state.transactionColumnWidths,
       }),
       merge: (persisted, current) => {
         const stored = (persisted ?? {}) as Partial<UIState>;
         return {
           ...current,
           ...stored,
-          transactionColumnWidths: {
-            ...DEFAULT_TRANSACTION_COLUMN_WIDTHS,
-            ...(stored.transactionColumnWidths ?? {}),
-          },
+          // Larguras travadas no código (resize removido); ignora valores antigos do localStorage.
+          transactionColumnWidths: { ...DEFAULT_TRANSACTION_COLUMN_WIDTHS },
         };
       },
       onRehydrateStorage: () => (state) => {
@@ -132,6 +139,7 @@ export const MONTH_LABELS = [
 
 export function financeMonthLabel(year: number, month: number, capitalized = false) {
   const label = MONTH_LABELS[month] ?? "";
-  const text = `${label} ${year}`;
+  const text =
+    year === new Date().getFullYear() ? label : `${label} ${year}`;
   return capitalized ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }

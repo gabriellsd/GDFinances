@@ -1,4 +1,6 @@
 import {
+  extractCounterpartyBankDetails,
+  formatBankImportNotes,
   inferPaymentMethodFromDescription,
   shortenTransactionDescription,
 } from "@/lib/transaction-description";
@@ -13,6 +15,9 @@ export type InvoiceLine = {
 /** Parcela já vencida, criada só para histórico. Não entra nos totais. */
 export const PREVIOUS_INSTALLMENT_NOTE = "Parcela anterior importada";
 
+/** Lançamento importado do OFX da fatura. */
+export const IMPORTED_INVOICE_NOTE = "Importado da fatura";
+
 export type InstallmentSlot = "previous" | "current" | "future";
 
 export type ExpandedInvoiceLine = InvoiceLine & {
@@ -23,6 +28,11 @@ export type ExpandedInvoiceLine = InvoiceLine & {
 
 export function isPreviousImportedInstallment(notes: string | null | undefined) {
   return (notes ?? "").includes(PREVIOUS_INSTALLMENT_NOTE);
+}
+
+/** Não deve descontar de novo na conta corrente ao sincronizar saldo. */
+export function isImportedInvoiceNote(notes: string | null | undefined) {
+  return String(notes ?? "").trim() === IMPORTED_INVOICE_NOTE;
 }
 
 export function expandInvoiceInstallments(lines: InvoiceLine[]): ExpandedInvoiceLine[] {
@@ -75,6 +85,7 @@ const SKIP_DESCRIPTION =
 export type BankStatementLine = InvoiceLine & {
   type: "income" | "expense";
   paymentMethod: PaymentMethod | null;
+  notes?: string | null;
 };
 
 export function parseInvoiceStatement(raw: string): InvoiceLine[] {
@@ -93,15 +104,30 @@ export function parseBankStatement(raw: string): BankStatementLine[] {
     if (amount <= 0 || amount > 10_000_000) continue;
 
     const originalDescription = line.description || "Lançamento";
-    const description =
-      shortenTransactionDescription(originalDescription) || "Lançamento";
     const type: "income" | "expense" =
       line.credit || line.amount > 0 ? "income" : "expense";
+    const description =
+      shortenTransactionDescription(originalDescription, {
+        keepBank: type === "income",
+      }) || "Lançamento";
     const paymentMethod = inferPaymentMethodFromDescription(originalDescription);
+    const bankDetails =
+      type === "income"
+        ? extractCounterpartyBankDetails(originalDescription)
+        : null;
+    const notes =
+      type === "income" ? formatBankImportNotes(bankDetails) : null;
     const key = `${line.date}|${type}|${description.toLowerCase()}|${amount.toFixed(2)}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push({ date: line.date, description, amount, type, paymentMethod });
+    result.push({
+      date: line.date,
+      description,
+      amount,
+      type,
+      paymentMethod,
+      notes,
+    });
   }
 
   return result.slice(0, 400);

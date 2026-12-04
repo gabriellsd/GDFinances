@@ -1,7 +1,15 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { isPreviousImportedInstallment } from "@/lib/invoice-import";
+import {
+  isImportedInvoiceNote,
+  isPreviousImportedInstallment,
+} from "@/lib/invoice-import";
+import {
+  CASH_INITIAL_BALANCE_FROM,
+  cashMovementDate,
+} from "@/lib/cash-balance";
+import { applyDefaultDueDay } from "@/lib/credit-invoice";
 import { requireUser } from "@/lib/auth";
 import {
   accountSchema,
@@ -137,6 +145,11 @@ export async function createAccount(
       initial_balance: balance,
       current_balance: balance,
       is_active: values.is_active,
+      default_due_day: isCredit
+        ? null
+        : values.default_due_day
+          ? Number(values.default_due_day)
+          : null,
     };
 
     const { data, error } = await supabase
@@ -229,6 +242,11 @@ export async function updateAccount(
         initial_balance: nextInitial,
         current_balance: nextBalance,
         is_active: values.is_active,
+        default_due_day: isCredit
+          ? null
+          : values.default_due_day
+            ? Number(values.default_due_day)
+            : null,
         updated_at: new Date().toISOString(),
       })
       .eq("id", id)
@@ -255,9 +273,41 @@ export async function updateAccount(
         .eq("user_id", user.id);
     }
 
+    // Ao mudar o dia padrão, reaplica vencimento nos lançamentos importados do extrato.
+    const nextDueDay = isCredit
+      ? null
+      : values.default_due_day
+        ? Number(values.default_due_day)
+        : null;
+    const prevDueDay =
+      current.default_due_day != null ? Number(current.default_due_day) : null;
+    if (!isCredit && nextDueDay && nextDueDay !== prevDueDay) {
+      const { data: imported } = await supabase
+        .from("transactions")
+        .select("id, date, payment_date")
+        .eq("account_id", id)
+        .eq("user_id", user.id)
+        .like("notes", "Importado do extrato%");
+
+      await Promise.all(
+        (imported ?? []).map((row) => {
+          // Parcelas: mantém o mês da parcela e aplica só o dia padrão.
+          const ref = (row.date ?? row.payment_date) as string;
+          const nextDate = applyDefaultDueDay(ref, nextDueDay);
+          if (nextDate === String(row.date).slice(0, 10)) return null;
+          return supabase
+            .from("transactions")
+            .update({ date: nextDate })
+            .eq("id", row.id)
+            .eq("user_id", user.id);
+        })
+      );
+    }
+
     revalidatePath("/accounts");
     revalidatePath("/dashboard");
     revalidatePath("/cards");
+    revalidatePath("/transactions");
     return { success: true, data: data as Account };
   } catch (error) {
     return {
@@ -315,6 +365,44 @@ export async function deleteAccount(id: string): Promise<ActionResult> {
  * Despesa no cartão só sai do saldo quando está paga (quitada/fatura paga).
  * Transferências "Pagamento fatura" são ignoradas aqui para não debitar em dobro.
  */
+async function listPaidBalanceTransactions(
+  supabase: Awaited<ReturnType<typeof requireUser>>["supabase"],
+  userId: string
+) {
+  const pageSize = 1000;
+  const rows: {
+    account_id: string;
+    type: string;
+    amount: number | string;
+    is_paid: boolean;
+    date: string;
+    payment_date: string | null;
+    description: string | null;
+    notes: string | null;
+  }[] = [];
+
+  for (let from = 0; ; from += pageSize) {
+    const to = from + pageSize - 1;
+    const { data, error } = await supabase
+      .from("transactions")
+      .select(
+        "account_id, type, amount, is_paid, date, payment_date, description, notes"
+      )
+      .eq("user_id", userId)
+      .eq("is_paid", true)
+      .in("type", ["income", "expense", "transfer"])
+      .order("date", { ascending: false })
+      .order("created_at", { ascending: false })
+      .range(from, to);
+    if (error) throw new Error(error.message);
+    const chunk = data ?? [];
+    rows.push(...chunk);
+    if (chunk.length < pageSize) break;
+  }
+
+  return rows;
+}
+
 export async function syncCashBalancesFromTransactions(options?: {
   /** Conta da qual sai o pagamento das faturas de crédito. */
   creditPaymentAccountId?: string;
@@ -322,7 +410,7 @@ export async function syncCashBalancesFromTransactions(options?: {
   try {
     const { supabase, user } = await requireUser();
 
-    const [cashRes, creditRes, txRes] = await Promise.all([
+    const [cashRes, creditRes, paidTx] = await Promise.all([
       supabase
         .from("accounts")
         .select("id, initial_balance")
@@ -334,17 +422,11 @@ export async function syncCashBalancesFromTransactions(options?: {
         .select("id")
         .eq("user_id", user.id)
         .eq("type", "credit"),
-      supabase
-        .from("transactions")
-        .select("account_id, type, amount, is_paid, description, notes")
-        .eq("user_id", user.id)
-        .eq("is_paid", true)
-        .in("type", ["income", "expense", "transfer"]),
+      listPaidBalanceTransactions(supabase, user.id),
     ]);
 
     if (cashRes.error) return { error: cashRes.error.message };
     if (creditRes.error) return { error: creditRes.error.message };
-    if (txRes.error) return { error: txRes.error.message };
 
     const creditIds = new Set((creditRes.data ?? []).map((row) => row.id));
     const cashAccounts = cashRes.data ?? [];
@@ -358,13 +440,20 @@ export async function syncCashBalancesFromTransactions(options?: {
     const deltaByAccount = new Map<string, number>();
     let paidCreditExpenses = 0;
 
-    for (const tx of txRes.data ?? []) {
+    for (const tx of paidTx) {
+      // Saldo inicial = abertura de dezembro; não recontar movimentos anteriores.
+      if (cashMovementDate(tx) < CASH_INITIAL_BALANCE_FROM) {
+        continue;
+      }
+
       const amount = Number(tx.amount);
 
       if (creditIds.has(tx.account_id)) {
+        // Fatura importada já veio “fechada” no extrato; não desconta de novo na corrente.
         if (
           tx.type === "expense" &&
-          !isPreviousImportedInstallment(tx.notes)
+          !isPreviousImportedInstallment(tx.notes) &&
+          !isImportedInvoiceNote(tx.notes)
         ) {
           paidCreditExpenses += amount;
         }
@@ -429,25 +518,40 @@ export async function syncCreditBalancesFromTransactions(): Promise<
   try {
     const { supabase, user } = await requireUser();
 
-    const [accountsRes, txRes] = await Promise.all([
-      supabase
-        .from("accounts")
-        .select("id, credit_cards(id, credit_limit)")
-        .eq("user_id", user.id)
-        .eq("type", "credit"),
-      supabase
+    const accountsRes = await supabase
+      .from("accounts")
+      .select("id, credit_cards(id, credit_limit)")
+      .eq("user_id", user.id)
+      .eq("type", "credit");
+
+    if (accountsRes.error) return { error: accountsRes.error.message };
+
+    const creditTx: {
+      account_id: string;
+      type: string;
+      amount: number | string;
+      is_paid: boolean;
+    }[] = [];
+    const pageSize = 1000;
+    for (let from = 0; ; from += pageSize) {
+      const to = from + pageSize - 1;
+      const { data, error } = await supabase
         .from("transactions")
         .select("account_id, type, amount, is_paid")
         .eq("user_id", user.id)
-        .in("type", ["expense", "income"]),
-    ]);
-
-    if (accountsRes.error) return { error: accountsRes.error.message };
-    if (txRes.error) return { error: txRes.error.message };
+        .in("type", ["expense", "income"])
+        .order("date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .range(from, to);
+      if (error) return { error: error.message };
+      const chunk = data ?? [];
+      creditTx.push(...chunk);
+      if (chunk.length < pageSize) break;
+    }
 
     // No crédito, só o que ainda está "a pagar" compõe a fatura/dívida.
     const usageByAccount = new Map<string, number>();
-    for (const tx of txRes.data ?? []) {
+    for (const tx of creditTx) {
       const amount = Number(tx.amount);
       const current = usageByAccount.get(tx.account_id) ?? 0;
       if (tx.type === "expense" && !tx.is_paid) {

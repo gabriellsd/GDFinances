@@ -1,10 +1,17 @@
 "use client";
 
-import { useMemo, useState, useTransition } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   Loader2,
+  MoreVertical,
   Pencil,
   Plus,
   Search,
@@ -21,6 +28,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { ACCOUNT_COLORS } from "@/lib/labels";
@@ -33,9 +46,11 @@ import {
   createCategory,
   deleteCategory,
   updateCategory,
+  type CategoryListItem,
 } from "@/features/categories/actions";
 import type { Category } from "@/types";
 import type { CategoryInput } from "@/lib/validations/finance";
+import { formatCurrency } from "@/utils/format";
 
 const emptyForm: CategoryInput = {
   name: "",
@@ -46,20 +61,41 @@ const emptyForm: CategoryInput = {
   parent_id: null,
 };
 
-type CategoryRow = Category & { depth: number };
+type CategoryRow = CategoryListItem & { depth: number };
 
-export function CategoriesManager({ categories }: { categories: Category[] }) {
+const TABLE_ROW_HEIGHT = 65;
+const TABLE_HEAD_HEIGHT = 41;
+
+export function CategoriesManager({
+  categories,
+}: {
+  categories: CategoryListItem[];
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Category | null>(null);
   const [form, setForm] = useState<CategoryInput>(emptyForm);
-  const [filter, setFilter] = useState<"expense" | "income">("expense");
+  const [filter, setFilter] = useState<"all" | "expense" | "income">("all");
   const [search, setSearch] = useState("");
   const [pending, startTransition] = useTransition();
   const [pendingDelete, setPendingDelete] = useState<Category | null>(null);
+  const [fillerCount, setFillerCount] = useState(0);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+
+  const expenseCount = useMemo(
+    () => categories.filter((category) => category.type === "expense").length,
+    [categories]
+  );
+  const incomeCount = useMemo(
+    () => categories.filter((category) => category.type === "income").length,
+    [categories]
+  );
 
   const rows = useMemo(() => {
-    const ofType = categories.filter((category) => category.type === filter);
+    const ofType =
+      filter === "all"
+        ? categories
+        : categories.filter((category) => category.type === filter);
     const query = search.trim().toLowerCase();
     const matched = query
       ? ofType.filter((category) =>
@@ -67,7 +103,7 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
         )
       : ofType;
 
-    const byParent = new Map<string | null, Category[]>();
+    const byParent = new Map<string | null, CategoryListItem[]>();
     for (const category of matched) {
       const key = category.parent_id;
       const list = byParent.get(key) ?? [];
@@ -76,7 +112,12 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
     }
 
     for (const list of byParent.values()) {
-      list.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+      list.sort((a, b) => {
+        if (filter === "all" && a.type !== b.type) {
+          return a.type === "expense" ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name, "pt-BR");
+      });
     }
 
     const result: CategoryRow[] = [];
@@ -119,28 +160,28 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
     return result;
   }, [categories, filter, search]);
 
-  const parentOptions = useMemo(
-    () =>
-      categories.filter(
-        (category) =>
-          category.type === form.type &&
-          !category.parent_id &&
-          category.id !== editing?.id
-      ),
-    [categories, form.type, editing?.id]
-  );
+  useEffect(() => {
+    const container = tableScrollRef.current;
+    if (!container) return;
 
-  function openCreate(parentId: string | null = null) {
+    const updateFiller = () => {
+      const available =
+        container.clientHeight - TABLE_HEAD_HEIGHT - rows.length * TABLE_ROW_HEIGHT;
+      setFillerCount(Math.max(0, Math.ceil(available / TABLE_ROW_HEIGHT)));
+    };
+
+    updateFiller();
+    const observer = new ResizeObserver(updateFiller);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [rows.length]);
+
+  function openCreate() {
     setEditing(null);
     setForm({
       ...emptyForm,
-      type: filter,
-      parent_id: parentId,
-      color:
-        parentId
-          ? categories.find((item) => item.id === parentId)?.color ??
-            emptyForm.color
-          : emptyForm.color,
+      type: filter === "income" ? "income" : "expense",
+      parent_id: null,
     });
     setOpen(true);
   }
@@ -153,7 +194,7 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
       color: category.color,
       monthly_limit: category.monthly_limit,
       icon: category.icon,
-      parent_id: category.parent_id,
+      parent_id: null,
     });
     setOpen(true);
   }
@@ -167,7 +208,7 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
           form.monthly_limit === null || form.monthly_limit === undefined
             ? null
             : Number(form.monthly_limit),
-        parent_id: form.parent_id || null,
+        parent_id: null,
       };
       const result = editing
         ? await updateCategory(editing.id, payload)
@@ -200,52 +241,65 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Categorias</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Organize receitas e despesas como no Mobills.
-          </p>
-        </div>
-        <Button onClick={() => openCreate(null)}>
-          <Plus className="h-4 w-4" />
-          Nova categoria
-        </Button>
-      </div>
-
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="inline-flex rounded-full border border-border/70 bg-card p-1 shadow-soft">
-          {(
-            [
-              ["expense", "Despesas"],
-              ["income", "Receitas"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => setFilter(value)}
-              className={cn(
-                "rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
-                filter === value
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {label}
-            </button>
-          ))}
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden">
+      <div className="shrink-0 space-y-4">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-3xl font-bold tracking-tight">Categorias</h1>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Organize receitas e despesas.
+            </p>
+          </div>
+          <Button onClick={() => openCreate()}>
+            <Plus className="h-4 w-4" />
+            Nova categoria
+          </Button>
         </div>
 
-        <div className="relative w-full sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Buscar categoria"
-            className="pl-9"
-          />
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="inline-flex rounded-full border border-border/70 bg-card p-1 shadow-soft">
+            {(
+              [
+                ["all", "Todas", categories.length],
+                ["expense", "Despesas", expenseCount],
+                ["income", "Receitas", incomeCount],
+              ] as const
+            ).map(([value, label, count]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setFilter(value)}
+                className={cn(
+                  "rounded-full px-4 py-1.5 text-sm font-medium transition-colors",
+                  filter === value
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {label}
+                <span
+                  className={cn(
+                    "ml-1.5 tabular-nums",
+                    filter === value
+                      ? "text-primary-foreground/80"
+                      : "text-muted-foreground/80"
+                  )}
+                >
+                  {count}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Buscar categoria"
+              className="pl-9"
+            />
+          </div>
         </div>
       </div>
 
@@ -254,17 +308,32 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
           title="Nenhuma categoria"
           description="Crie categorias para classificar suas movimentações."
           actionLabel="Criar categoria"
-          onAction={() => openCreate(null)}
+          onAction={() => openCreate()}
         />
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-border/70 bg-card shadow-soft">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-sm">
-              <thead className="border-b border-border/70 bg-secondary/40 text-xs uppercase tracking-wide text-muted-foreground">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/70 bg-card shadow-soft">
+          <div
+            ref={tableScrollRef}
+            className="scrollbar-subtle min-h-0 flex-1 overflow-auto"
+          >
+            <table className="w-full table-fixed text-left text-sm">
+              <colgroup>
+                <col className="w-[28%]" />
+                <col className="w-[10%]" />
+                <col className="w-[14%]" />
+                <col className="w-[12%]" />
+                <col className="w-[16%]" />
+                <col className="w-[12%]" />
+                <col className="w-[8%]" />
+              </colgroup>
+              <thead className="sticky top-0 z-10 border-b border-border/70 bg-secondary/95 text-xs uppercase tracking-wide text-muted-foreground backdrop-blur">
                 <tr>
                   <th className="px-4 py-3 font-medium">Nome</th>
                   <th className="px-4 py-3 font-medium">Ícone</th>
                   <th className="px-4 py-3 font-medium">Cor</th>
+                  <th className="px-4 py-3 font-medium">Tipo</th>
+                  <th className="px-4 py-3 font-medium">Limite</th>
+                  <th className="px-4 py-3 font-medium">Transações</th>
                   <th className="px-4 py-3 text-right font-medium">Ações</th>
                 </tr>
               </thead>
@@ -272,7 +341,7 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
                 {rows.map((category) => (
                   <tr
                     key={category.id}
-                    className="border-b border-border/50 last:border-0 hover:bg-secondary/30"
+                    className="border-b border-border/50 hover:bg-secondary/30"
                   >
                     <td className="px-4 py-3">
                       <div
@@ -302,36 +371,66 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
                       />
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex items-center justify-end gap-1">
-                        {!category.parent_id ? (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            title="Adicionar subcategoria"
-                            onClick={() => openCreate(category.id)}
-                          >
-                            <Plus className="h-4 w-4 text-primary" />
-                          </Button>
-                        ) : null}
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          title="Editar"
-                          onClick={() => openEdit(category)}
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          title="Excluir"
-                          onClick={() => setPendingDelete(category)}
-                          disabled={pending}
-                        >
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
+                      <span
+                        className={cn(
+                          "inline-flex rounded-full px-2 py-0.5 text-xs font-medium",
+                          category.type === "income"
+                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                            : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                        )}
+                      >
+                        {category.type === "income" ? "Receita" : "Despesa"}
+                      </span>
                     </td>
+                    <td className="px-4 py-3 tabular-nums text-muted-foreground">
+                      {formatCurrency(category.monthly_limit ?? 0)}
+                    </td>
+                    <td className="px-4 py-3 tabular-nums text-muted-foreground">
+                      {category.transaction_count}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            disabled={pending}
+                          >
+                            <MoreVertical className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            onSelect={() => openEdit(category)}
+                          >
+                            <Pencil className="h-4 w-4" />
+                            Editar
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            onSelect={() => setPendingDelete(category)}
+                            className="text-destructive focus:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                            Excluir
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </td>
+                  </tr>
+                ))}
+                {Array.from({ length: fillerCount }, (_, index) => (
+                  <tr
+                    key={`filler-${index}`}
+                    aria-hidden
+                    className="pointer-events-none border-b border-border/50"
+                  >
+                    <td className="h-[65px] px-4 py-3" />
+                    <td className="px-4 py-3" />
+                    <td className="px-4 py-3" />
+                    <td className="px-4 py-3" />
+                    <td className="px-4 py-3" />
+                    <td className="px-4 py-3" />
+                    <td className="px-4 py-3" />
                   </tr>
                 ))}
               </tbody>
@@ -344,11 +443,7 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
-              {editing
-                ? "Editar categoria"
-                : form.parent_id
-                  ? "Nova subcategoria"
-                  : "Nova categoria"}
+              {editing ? "Editar categoria" : "Nova categoria"}
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={onSubmit} className="space-y-4">
@@ -378,27 +473,6 @@ export function CategoriesManager({ categories }: { categories: Category[] }) {
               >
                 <option value="expense">Despesa</option>
                 <option value="income">Receita</option>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="parent_id">Categoria pai (opcional)</Label>
-              <Select
-                id="parent_id"
-                value={form.parent_id ?? ""}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    parent_id: e.target.value || null,
-                  })
-                }
-              >
-                <option value="">Nenhuma (categoria principal)</option>
-                {parentOptions.map((category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                  </option>
-                ))}
               </Select>
             </div>
 

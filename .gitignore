@@ -42,3 +42,8 @@ yarn-error.log*
 next-env.d.ts
 
 .vercel
+
+# dados locais de extrato / importação
+/extratos/
+/scripts/.import-*/
+/scripts/.categorize-sql/

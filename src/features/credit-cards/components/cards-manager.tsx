@@ -52,8 +52,7 @@ import { payCreditCardInvoice } from "@/features/transactions/actions";
 import { InvoiceImportDialog } from "@/features/credit-cards/components/invoice-import-dialog";
 import { InvoiceDetailsDialog } from "@/features/credit-cards/components/invoice-details-dialog";
 import {
-  dateAtDay,
-  getInvoiceCycles,
+  cycleForDueMonth,
   listInvoiceExpenses,
   toISODate,
 } from "@/lib/credit-invoice";
@@ -128,32 +127,16 @@ function invoiceTotalInCycle(
   );
 }
 
-/** Saldo em aberto da fatura: só despesas ainda a pagar. */
+/** Saldo em aberto da fatura: despesas do ciclo ainda a pagar. */
 function outstandingInCycle(
   transactions: TransactionWithRelations[],
   accountId: string,
   start: Date,
   end: Date
 ) {
-  const from = toISODate(start);
-  const to = toISODate(end);
-  let expenses = 0;
-  let payments = 0;
-
-  for (const tx of transactions) {
-    if (tx.account_id !== accountId) continue;
-    const date = tx.date.slice(0, 10);
-    if (date < from || date > to) continue;
-
-    if (tx.type === "expense" && !tx.is_paid) {
-      expenses += Number(tx.amount);
-    }
-    if (tx.type === "income" && tx.is_paid) {
-      payments += Number(tx.amount);
-    }
-  }
-
-  return Math.max(0, expenses - payments);
+  return listInvoiceExpenses(transactions, accountId, { start, end })
+    .filter((line) => !line.isPaid)
+    .reduce((sum, line) => sum + line.amount, 0);
 }
 
 /** Uso do limite = o que ainda está em aberto (despesas a pagar). */
@@ -178,15 +161,15 @@ function totalUsageOnCard(
 function buildCardView(
   account: AccountWithCredit,
   transactions: TransactionWithRelations[],
-  filter: InvoiceFilter,
-  referenceDate: Date
+  year: number,
+  monthIndex: number
 ): CardView {
   const card = account.credit_card;
   const limit = card ? Number(card.credit_limit) : 0;
   const closingDay = card?.closing_day ?? 1;
   const dueDay = card?.due_day ?? 10;
-  const cycles = getInvoiceCycles(closingDay, dueDay, referenceDate);
-  const cycle = filter === "closed" ? cycles.closed : cycles.open;
+  // Mesma regra das Transações: fatura cujo vencimento cai no mês do header.
+  const cycle = cycleForDueMonth(closingDay, dueDay, year, monthIndex);
 
   const invoiceTotal = invoiceTotalInCycle(
     transactions,
@@ -207,25 +190,20 @@ function buildCardView(
   const today = new Date();
   const overdue =
     outstandingAmount > 0 && today.getTime() > dueDate.getTime();
+  const invoiceClosed = today.getTime() >= cycle.end.getTime();
 
   let status: CardView["status"] = "aberta";
   let statusLabel = "Fatura aberta";
 
-  if (filter === "closed") {
-    if (outstandingAmount <= 0) {
-      status = "zerada";
-      statusLabel = "Fatura paga";
-    } else {
-      // Fechada e ainda em aberto = atrasada (independente do vencimento)
-      status = "vencida";
-      statusLabel = "Fatura atrasada";
-    }
-  } else if (outstandingAmount <= 0) {
+  if (outstandingAmount <= 0) {
     status = "zerada";
-    statusLabel = "Fatura paga";
+    statusLabel = invoiceTotal <= 0 ? "Sem fatura no mês" : "Fatura paga";
   } else if (overdue) {
     status = "vencida";
     statusLabel = "Fatura atrasada";
+  } else if (invoiceClosed) {
+    status = "aberta";
+    statusLabel = "Fatura fechada";
   } else {
     status = "aberta";
     statusLabel = "Fatura aberta";
@@ -242,7 +220,7 @@ function buildCardView(
     closingDay,
     dueDay,
     dueDate,
-    invoiceClosed: filter === "closed",
+    invoiceClosed,
     status,
     statusLabel,
     cycleRangeLabel: `${cycle.start.toLocaleDateString("pt-BR", {
@@ -283,31 +261,30 @@ export function CardsManager({
   );
   const [detailTarget, setDetailTarget] = useState<CardView | null>(null);
 
-  // Usa o mês do header (mesmo das Transações) como referência do ciclo da fatura
-  const referenceDate = useMemo(() => {
-    const lastDay = new Date(
-      financeMonth.year,
-      financeMonth.month + 1,
-      0
-    ).getDate();
-    const today = new Date();
-    const day =
-      today.getFullYear() === financeMonth.year &&
-      today.getMonth() === financeMonth.month
-        ? today.getDate()
-        : Math.min(15, lastDay);
-    return new Date(financeMonth.year, financeMonth.month, day, 12, 0, 0, 0);
-  }, [financeMonth.year, financeMonth.month]);
-
   const views = useMemo(
     () =>
       cards.map((account) =>
-        buildCardView(account, transactions, filter, referenceDate)
+        buildCardView(
+          account,
+          transactions,
+          financeMonth.year,
+          financeMonth.month
+        )
       ),
-    [cards, transactions, filter, referenceDate]
+    [cards, transactions, financeMonth.year, financeMonth.month]
   );
 
-  const filtered = views;
+  const filtered = useMemo(() => {
+    if (filter === "open") {
+      // Cartão sem lançamentos no ciclo também aparece aqui (não “some”).
+      return views.filter(
+        (view) => view.outstandingAmount > 0 || view.invoiceTotal === 0
+      );
+    }
+    return views.filter(
+      (view) => view.outstandingAmount <= 0 && view.invoiceTotal > 0
+    );
+  }, [views, filter]);
 
   const availableTotal = views.reduce((sum, view) => sum + view.available, 0);
   const invoiceTotal = views.reduce((sum, view) => sum + view.invoiceTotal, 0);
@@ -511,6 +488,14 @@ export function CardsManager({
               Novo cartão de crédito
             </span>
           </button>
+
+          {filtered.length === 0 ? (
+            <div className="flex min-h-[320px] items-center justify-center rounded-2xl border border-dashed border-border bg-card px-6 text-center text-sm text-muted-foreground shadow-soft sm:col-span-2 xl:col-span-3">
+              {filter === "open"
+                ? "Nenhuma fatura em aberto neste mês."
+                : "Nenhuma fatura paga neste mês."}
+            </div>
+          ) : null}
 
           {filtered.map((view) => {
             const { account } = view;

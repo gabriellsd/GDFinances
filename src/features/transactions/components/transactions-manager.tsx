@@ -1,26 +1,42 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useState,
+  useTransition,
+} from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
+  ArrowDown,
   ArrowDownRight,
+  ArrowUp,
   ArrowUpRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
+  CreditCard,
+  Eye,
   Loader2,
   Filter,
   MoreVertical,
   Pencil,
   PiggyBank,
+  Copy,
+  Landmark,
   Search,
+  Tags,
   Trash2,
+  Upload,
   Wallet,
   Sparkles,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
@@ -30,16 +46,29 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { formatCurrency, formatDate } from "@/utils/format";
-import { cn } from "@/lib/utils";
 import { useFinanceMonthState } from "@/components/layout/finance-month-provider";
 import { useUIStore } from "@/store/ui-store";
+import {
+  asOfDateForFinanceMonth,
+  computeCashBalanceAsOf,
+} from "@/lib/cash-balance";
 import {
   expandRecurringForMonth,
   isProjectedTransactionId,
   parseProjectedTransactionId,
+  withProjectedRecurringForCycle,
   type DisplayTransaction as RecurringDisplay,
 } from "@/lib/recurring-transactions";
 import {
@@ -49,15 +78,26 @@ import {
   type TransactionWithRelations,
 } from "@/features/transactions/actions";
 import { TransactionCreateDialog } from "@/features/create/components/transaction-create-dialog";
+import { StatementImportDialog } from "@/features/accounts/components/statement-import-dialog";
+import { InvoiceImportDialog } from "@/features/credit-cards/components/invoice-import-dialog";
 import { InvoiceDetailsDialog } from "@/features/credit-cards/components/invoice-details-dialog";
 import {
-  getInvoiceCycles,
+  cycleForDueMonth,
   listInvoiceExpenses,
   toISODate,
   type InvoiceCycle,
+  type InvoiceExpense,
 } from "@/lib/credit-invoice";
-import { paymentMethodLabels } from "@/lib/labels";
-import { splitTransactionDescription } from "@/lib/transaction-description";
+import {
+  getPaymentMethodColor,
+  getPaymentMethodLabel,
+} from "@/lib/payment-methods";
+import {
+  parseCounterpartyBankNotes,
+  transactionDisplayTitle,
+  type CounterpartyBankDetails,
+} from "@/lib/transaction-description";
+import type { PaymentMethodListItem } from "@/features/payment-methods/actions";
 import type { AccountWithCredit, Category, PaymentMethod } from "@/types";
 
 type DisplayTransaction = RecurringDisplay<TransactionWithRelations>;
@@ -82,43 +122,78 @@ type CategoryRel = {
 export function TransactionsManager({
   transactions,
   accounts,
-  categories: _categories,
+  categories,
+  paymentMethods = [],
   initialFilter = "all",
 }: {
   transactions: TransactionWithRelations[];
   accounts: AccountWithCredit[];
   categories: Category[];
+  paymentMethods?: PaymentMethodListItem[];
   defaultType?: "income" | "expense";
   initialFilter?: FilterType;
 }) {
-  void _categories;
   const router = useRouter();
   const openCreate = useUIStore((s) => s.openCreate);
   const columnWidths = useUIStore((s) => s.transactionColumnWidths);
   const { month: financeMonth, ready: monthReady } = useFinanceMonthState();
 
+  // Descrição fica fluida e absorve o espaço extra; as demais colunas têm largura fixa.
   const tableMinWidth =
     columnWidths.status +
     columnWidths.date +
+    columnWidths.paymentDate +
     columnWidths.description +
-    columnWidths.institution +
     columnWidths.method +
     columnWidths.category +
     columnWidths.account +
+    columnWidths.installments +
     columnWidths.amount +
     columnWidths.actions;
   const [pending, startTransition] = useTransition();
   const [pendingDelete, setPendingDelete] =
     useState<TransactionWithRelations | null>(null);
   const [editing, setEditing] = useState<DisplayTransaction | null>(null);
+  const [duplicating, setDuplicating] = useState<DisplayTransaction | null>(
+    null
+  );
   const [filter, setFilter] = useState<FilterType>(initialFilter ?? "all");
+  const [categoryFilter, setCategoryFilter] = useState<string | null>(null);
+  const [methodFilter, setMethodFilter] = useState<string | null>(null);
 
   useEffect(() => {
     setFilter(initialFilter ?? "all");
   }, [initialFilter]);
   const [search, setSearch] = useState("");
-  const [showSearch, setShowSearch] = useState(false);
   const [invoiceAccountId, setInvoiceAccountId] = useState<string | null>(null);
+  const [expandedInvoiceIds, setExpandedInvoiceIds] = useState<string[]>([]);
+  type ListSortColumn = "due" | "amount" | "payment";
+  const [listSort, setListSort] = useState<{
+    column: ListSortColumn;
+    dir: "asc" | "desc";
+  }>({ column: "due", dir: "desc" });
+  const [statementImportTarget, setStatementImportTarget] =
+    useState<AccountWithCredit | null>(null);
+  const [invoiceImportTarget, setInvoiceImportTarget] =
+    useState<AccountWithCredit | null>(null);
+
+  const cashAccounts = useMemo(
+    () => accounts.filter((account) => account.type !== "credit"),
+    [accounts]
+  );
+  const creditAccounts = useMemo(
+    () => accounts.filter((account) => account.type === "credit"),
+    [accounts]
+  );
+
+  const categoryFilterLabel = categoryFilter
+    ? categories.find((category) => category.id === categoryFilter)?.name ??
+      "Categoria"
+    : "Categoria";
+
+  const methodFilterLabel = methodFilter
+    ? getPaymentMethodLabel(methodFilter, paymentMethods)
+    : "Forma";
 
   const monthTransactions = useMemo(() => {
     return expandRecurringForMonth(
@@ -136,75 +211,161 @@ export function TransactionsManager({
     [accounts]
   );
 
+  const categoryOptions = useMemo(() => {
+    const usedIds = new Set<string>();
+    for (const tx of monthTransactions) {
+      if (filter === "income" && tx.type !== "income") continue;
+      if (filter === "expense" && tx.type !== "expense") continue;
+      if (filter === "pending" && tx.is_paid) continue;
+      if (tx.type === "expense" && creditAccountIds.has(tx.account_id)) continue;
+      if (tx.category_id) usedIds.add(tx.category_id);
+    }
+
+    return categories
+      .filter((category) => usedIds.has(category.id))
+      .sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
+  }, [categories, monthTransactions, filter, creditAccountIds]);
+
+  useEffect(() => {
+    if (!categoryFilter) return;
+    if (!categoryOptions.some((category) => category.id === categoryFilter)) {
+      setCategoryFilter(null);
+    }
+  }, [categoryFilter, categoryOptions]);
+
+  const methodOptions = useMemo(() => {
+    const used = new Set<string>();
+    for (const tx of monthTransactions) {
+      if (filter === "income" && tx.type !== "income") continue;
+      if (filter === "expense" && tx.type !== "expense") continue;
+      if (filter === "pending" && tx.is_paid) continue;
+      if (tx.type === "expense" && creditAccountIds.has(tx.account_id)) continue;
+      if (categoryFilter && tx.category_id !== categoryFilter) continue;
+      const method = tx.payment_method as string | null;
+      if (method) used.add(method);
+    }
+
+    const fromCatalog = paymentMethods.filter((method) => used.has(method.slug));
+    const known = new Set(fromCatalog.map((method) => method.slug));
+    const extras = [...used]
+      .filter((slug) => !known.has(slug))
+      .map((slug) => ({
+        id: slug,
+        slug,
+        name: getPaymentMethodLabel(slug),
+        color: getPaymentMethodColor(slug),
+      }));
+
+    return [...fromCatalog, ...extras].sort((a, b) =>
+      a.name.localeCompare(b.name, "pt-BR")
+    );
+  }, [
+    monthTransactions,
+    filter,
+    creditAccountIds,
+    categoryFilter,
+    paymentMethods,
+  ]);
+
+  useEffect(() => {
+    if (!methodFilter) return;
+    if (!methodOptions.some((method) => method.slug === methodFilter)) {
+      setMethodFilter(null);
+    }
+  }, [methodFilter, methodOptions]);
+
+  /** Reais + fixas projetadas nos ciclos de fatura do mês (p/ lookup e linhas). */
+  const ledgerTransactions = useMemo(() => {
+    const byId = new Map(
+      transactions.map((tx) => [tx.id, tx as DisplayTransaction])
+    );
+    for (const account of accounts) {
+      if (account.type !== "credit") continue;
+      const cycle = cycleForDueMonth(
+        account.credit_card?.closing_day ?? 1,
+        account.credit_card?.due_day ?? 10,
+        financeMonth.year,
+        financeMonth.month
+      );
+      for (const tx of withProjectedRecurringForCycle(transactions, cycle)) {
+        byId.set(tx.id, tx as DisplayTransaction);
+      }
+    }
+    return Array.from(byId.values());
+  }, [transactions, accounts, financeMonth.year, financeMonth.month]);
+
   const invoiceRows = useMemo(() => {
     const query = search.trim().toLowerCase();
-    const monthStart = toISODate(new Date(financeMonth.year, financeMonth.month, 1, 12));
-    const monthEnd = toISODate(
-      new Date(financeMonth.year, financeMonth.month + 1, 0, 12)
-    );
-    const byCycle = new Map<
-      string,
-      {
-        id: string;
-        account: AccountWithCredit;
-        cycle: InvoiceCycle;
-        total: number;
-        paidTotal: number;
-        outstanding: number;
-        date: string;
-      }
-    >();
+    const rows: {
+      id: string;
+      account: AccountWithCredit;
+      cycle: InvoiceCycle;
+      total: number;
+      paidTotal: number;
+      outstanding: number;
+      date: string;
+      lines: InvoiceExpense[];
+    }[] = [];
+
+    if (categoryFilter) return rows;
+    if (methodFilter && methodFilter !== "credit") return rows;
 
     for (const account of accounts) {
       if (account.type !== "credit") continue;
       const closingDay = account.credit_card?.closing_day ?? 1;
       const dueDay = account.credit_card?.due_day ?? 10;
-      const seenCycles = new Set<string>();
+      // Fatura do mês = ciclo cujo vencimento cai no mês financeiro (não o ciclo
+      // "aberto" relativo a cada lançamento do calendário).
+      const cycle = cycleForDueMonth(
+        closingDay,
+        dueDay,
+        financeMonth.year,
+        financeMonth.month
+      );
+      const lines = listInvoiceExpenses(ledgerTransactions, account.id, cycle);
+      if (lines.length === 0) continue;
 
-      for (const tx of transactions) {
-        if (tx.account_id !== account.id || tx.type !== "expense") continue;
-        const date = tx.date.slice(0, 10);
-        if (date < monthStart || date > monthEnd) continue;
-        const [year, month, day] = date.split("-").map(Number);
-        const probe = new Date(year, month - 1, day, 12);
-        const cycle = getInvoiceCycles(closingDay, dueDay, probe).open;
-        const cycleKey = `${account.id}-${toISODate(cycle.start)}`;
-        if (seenCycles.has(cycleKey)) continue;
-        seenCycles.add(cycleKey);
+      const outstanding = lines
+        .filter((line) => !line.isPaid)
+        .reduce((sum, line) => sum + line.amount, 0);
+      if (filter === "income") continue;
+      if (filter === "pending" && outstanding <= 0) continue;
 
-        const lines = listInvoiceExpenses(transactions, account.id, cycle);
-        if (lines.length === 0) continue;
-        const outstanding = lines
-          .filter((line) => !line.isPaid)
-          .reduce((sum, line) => sum + line.amount, 0);
-        if (filter === "income") continue;
-        if (filter === "pending" && outstanding <= 0) continue;
-        const total = lines.reduce((sum, line) => sum + line.amount, 0);
-        if (query) {
-          const haystack = [
-            account.name,
-            "fatura",
-            ...lines.map((line) => line.description),
-          ]
-            .join(" ")
-            .toLowerCase();
-          if (!haystack.includes(query)) continue;
-        }
-        const dueDate = toISODate(cycle.dueDate);
-        byCycle.set(cycleKey, {
-          id: `invoice-${cycleKey}`,
-          account,
-          cycle,
-          total,
-          paidTotal: total - outstanding,
-          outstanding,
-          date: dueDate >= monthStart && dueDate <= monthEnd ? dueDate : date,
-        });
+      const total = lines.reduce((sum, line) => sum + line.amount, 0);
+      if (query) {
+        const haystack = [
+          account.name,
+          "fatura",
+          ...lines.map((line) => line.description),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(query)) continue;
       }
+
+      rows.push({
+        id: `invoice-${account.id}-${toISODate(cycle.start)}`,
+        account,
+        cycle,
+        total,
+        paidTotal: total - outstanding,
+        outstanding,
+        date: toISODate(cycle.dueDate),
+        lines,
+      });
     }
 
-    return Array.from(byCycle.values());
-  }, [accounts, transactions, financeMonth.year, financeMonth.month, filter, search]);
+    return rows;
+  }, [
+    accounts,
+    ledgerTransactions,
+    financeMonth.year,
+    financeMonth.month,
+    filter,
+    search,
+    categoryFilter,
+    methodFilter,
+  ]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -212,6 +373,8 @@ export function TransactionsManager({
       if (filter === "income" && tx.type !== "income") return false;
       if (filter === "expense" && tx.type !== "expense") return false;
       if (filter === "pending" && tx.is_paid) return false;
+      if (categoryFilter && tx.category_id !== categoryFilter) return false;
+      if (methodFilter && tx.payment_method !== methodFilter) return false;
       if (!query) return true;
       const category = tx.categories as CategoryRel;
       const account = tx.accounts as AccountRel;
@@ -221,7 +384,14 @@ export function TransactionsManager({
         .toLowerCase();
       return haystack.includes(query);
     }).filter((tx) => !(tx.type === "expense" && creditAccountIds.has(tx.account_id)));
-  }, [monthTransactions, filter, search, creditAccountIds]);
+  }, [
+    monthTransactions,
+    filter,
+    search,
+    creditAccountIds,
+    categoryFilter,
+    methodFilter,
+  ]);
 
   const stats = useMemo(() => {
     const income = monthTransactions
@@ -257,12 +427,25 @@ export function TransactionsManager({
       )
       .reduce((sum, tx) => sum + Number(tx.amount), 0) +
       invoiceRows.reduce((sum, row) => sum + row.paidTotal, 0);
-    const totalBalance = accounts
-      .filter((account) => account.type !== "credit")
-      .reduce((sum, account) => sum + Number(account.current_balance), 0);
+
+    // Saldo no fim do mês financeiro selecionado.
+    // Previsto = esse saldo ± pendências só do mês.
+    const totalBalance = computeCashBalanceAsOf(
+      accounts,
+      transactions,
+      asOfDateForFinanceMonth(financeMonth.year, financeMonth.month)
+    );
+
+    // Saldo atual de caixa (hoje) — o rodapé fixo não muda ao trocar o mês.
+    const currentCashBalance = computeCashBalanceAsOf(
+      accounts,
+      transactions,
+      toISODate(new Date())
+    );
 
     return {
       totalBalance,
+      currentCashBalance,
       income,
       receivedIncome,
       pendingIncome,
@@ -272,21 +455,167 @@ export function TransactionsManager({
       balance: income - expense,
       projectedBalance: totalBalance + pendingIncome - pendingExpense,
     };
-  }, [monthTransactions, accounts, creditAccountIds, invoiceRows]);
+  }, [
+    monthTransactions,
+    accounts,
+    creditAccountIds,
+    invoiceRows,
+    transactions,
+    financeMonth.year,
+    financeMonth.month,
+  ]);
 
-  const groupedByDate = useMemo(() => {
-    const groups = new Map<string, DisplayTransaction[]>();
-    for (const tx of filtered) {
-      const key = tx.date.slice(0, 10);
-      const list = groups.get(key) ?? [];
-      list.push(tx);
-      groups.set(key, list);
+  type ListSortItem =
+    | {
+        kind: "tx";
+        id: string;
+        date: string;
+        amount: number;
+        payment: string;
+        tx: DisplayTransaction;
+      }
+    | {
+        kind: "invoice";
+        id: string;
+        date: string;
+        amount: number;
+        payment: string;
+        invoice: (typeof invoiceRows)[number];
+      }
+    | {
+        kind: "invoice-line";
+        id: string;
+        date: string;
+        amount: number;
+        payment: string;
+        invoice: (typeof invoiceRows)[number];
+        line: InvoiceExpense;
+      };
+
+  const listSortedItems = useMemo(() => {
+    const txById = new Map(transactions.map((tx) => [tx.id, tx]));
+    const paymentKeyForLine = (line: InvoiceExpense) => {
+      if (!line.isPaid) return "";
+      const source = txById.get(line.id);
+      return (source?.payment_date ?? line.date).slice(0, 10);
+    };
+    const paymentKeyForInvoice = (invoice: (typeof invoiceRows)[number]) => {
+      if (invoice.outstanding > 0) return "";
+      let latest = "";
+      for (const line of invoice.lines) {
+        const key = paymentKeyForLine(line);
+        if (key > latest) latest = key;
+      }
+      return latest;
+    };
+
+    const expanded = new Set(expandedInvoiceIds);
+    const items: ListSortItem[] = filtered.map((tx) => ({
+      kind: "tx" as const,
+      id: tx.id,
+      date: tx.date.slice(0, 10),
+      amount: Number(tx.amount),
+      payment:
+        tx.is_paid && tx.payment_date
+          ? tx.payment_date.slice(0, 10)
+          : tx.is_paid
+            ? tx.date.slice(0, 10)
+            : "",
+      tx,
+    }));
+
+    for (const invoice of invoiceRows) {
+      if (expanded.has(invoice.id)) {
+        for (const line of invoice.lines) {
+          items.push({
+            kind: "invoice-line",
+            id: `${invoice.id}-${line.id}`,
+            date: line.date,
+            amount: line.amount,
+            payment: paymentKeyForLine(line),
+            invoice,
+            line,
+          });
+        }
+      } else {
+        items.push({
+          kind: "invoice",
+          id: invoice.id,
+          date: invoice.date,
+          amount: invoice.total,
+          payment: paymentKeyForInvoice(invoice),
+          invoice,
+        });
+      }
     }
-    for (const row of invoiceRows) {
-      if (!groups.has(row.date)) groups.set(row.date, []);
-    }
-    return Array.from(groups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
-  }, [filtered, invoiceRows]);
+
+    const dir = listSort.dir;
+    return items.sort((a, b) => {
+      if (listSort.column === "amount") {
+        return dir === "asc" ? a.amount - b.amount : b.amount - a.amount;
+      }
+      if (listSort.column === "due") {
+        const cmp = a.date.localeCompare(b.date);
+        if (cmp !== 0) return dir === "asc" ? cmp : -cmp;
+        return b.amount - a.amount;
+      }
+      // Pendentes (sem pagamento) ficam no fim.
+      if (!a.payment && !b.payment) return b.date.localeCompare(a.date);
+      if (!a.payment) return 1;
+      if (!b.payment) return -1;
+      const cmp = a.payment.localeCompare(b.payment);
+      return dir === "asc" ? cmp : -cmp;
+    });
+  }, [listSort, filtered, invoiceRows, expandedInvoiceIds, transactions]);
+
+  function cycleListSort(column: ListSortColumn) {
+    setListSort((current) => {
+      if (current.column !== column) {
+        return { column, dir: "desc" };
+      }
+      return { column, dir: current.dir === "desc" ? "asc" : "desc" };
+    });
+  }
+
+  function SortHeaderButton({
+    column,
+    label,
+    align = "center",
+  }: {
+    column: ListSortColumn;
+    label: string;
+    align?: "center" | "right";
+  }) {
+    const active = listSort.column === column;
+    const dir = active ? listSort.dir : null;
+    return (
+      <button
+        type="button"
+        onClick={() => cycleListSort(column)}
+        className={cn(
+          "inline-flex items-center gap-1 uppercase tracking-wide transition hover:text-foreground",
+          align === "right" ? "justify-end" : "justify-center",
+          active ? "text-foreground" : "text-muted-foreground"
+        )}
+        title={
+          dir === "desc"
+            ? "Decrescente (clique para inverter)"
+            : dir === "asc"
+              ? "Crescente (clique para inverter)"
+              : `Ordenar por ${label.toLowerCase()}`
+        }
+      >
+        {label}
+        {dir === "asc" ? (
+          <ArrowUp className="h-3.5 w-3.5" />
+        ) : (
+          <ArrowDown
+            className={cn("h-3.5 w-3.5", !active && "opacity-70")}
+          />
+        )}
+      </button>
+    );
+  }
 
   function togglePaid(tx: DisplayTransaction) {
     if (tx.type === "transfer") return;
@@ -314,16 +643,21 @@ export function TransactionsManager({
         return;
       }
 
+      const nextPaid = !tx.is_paid;
+      const due = tx.date.slice(0, 10);
       const result = await updateTransaction(tx.id, {
         type: tx.type as "income" | "expense",
         amount: Number(tx.amount),
         account_id: tx.account_id,
         category_id: tx.category_id,
-        date: tx.date.slice(0, 10),
+        date: due,
+        payment_date: nextPaid
+          ? (tx.payment_date ?? due).slice(0, 10)
+          : null,
         description: tx.description,
         notes: tx.notes,
         payment_method: tx.payment_method,
-        is_paid: !tx.is_paid,
+        is_paid: nextPaid,
         recurrence: tx.is_recurring ? "fixed" : "once",
         installment_count: null,
         installment_current: null,
@@ -349,6 +683,20 @@ export function TransactionsManager({
       return;
     }
     setEditing(tx);
+  }
+
+  function requestDuplicate(tx: DisplayTransaction) {
+    if (tx.type === "transfer") {
+      toast.message("Transferências não podem ser duplicadas por aqui.");
+      return;
+    }
+    if (tx.is_projected || isProjectedTransactionId(tx.id)) {
+      toast.message(
+        "Confirme a ocorrência prevista antes de duplicar, ou duplique o lançamento original."
+      );
+      return;
+    }
+    setDuplicating(tx);
   }
 
   function requestDelete(tx: DisplayTransaction) {
@@ -440,7 +788,7 @@ export function TransactionsManager({
         : [
             {
               label: "Saldo atual",
-              value: stats.totalBalance,
+              value: stats.currentCashBalance,
               icon: Wallet,
               iconWrap:
                 "bg-sky-100 text-sky-600 dark:bg-sky-500/20 dark:text-sky-300",
@@ -522,15 +870,18 @@ export function TransactionsManager({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden">
-      <div className="shrink-0 space-y-4">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="shrink-0 space-y-4 p-1">
+        <div className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <h1 className="text-3xl font-bold tracking-tight">Transações</h1>
-          <div className="flex flex-wrap items-center gap-2">
+        </div>
+
+        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
                   variant="outline"
-                  className="rounded-full border-primary/30 text-primary"
+                  className="rounded-full border-primary/30 text-primary focus-visible:ring-offset-0"
                 >
                   <Filter className="h-4 w-4" />
                   {filterLabel}
@@ -552,26 +903,179 @@ export function TransactionsManager({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Buscar"
-              onClick={() => setShowSearch((value) => !value)}
-            >
-              <Search className="h-4 w-4" />
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  className={cn(
+                    "rounded-full focus-visible:ring-offset-0",
+                    categoryFilter
+                      ? "border-primary/30 text-primary"
+                      : "text-muted-foreground"
+                  )}
+                >
+                  <Tags className="h-4 w-4" />
+                  <span className="max-w-[10rem] truncate">
+                    {categoryFilterLabel}
+                  </span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+                <DropdownMenuItem onSelect={() => setCategoryFilter(null)}>
+                  Todas as categorias
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {categoryOptions.map((category) => (
+                  <DropdownMenuItem
+                    key={category.id}
+                    onSelect={() => setCategoryFilter(category.id)}
+                  >
+                    <span
+                      className="mr-2 inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: category.color }}
+                    />
+                    {category.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  className={cn(
+                    "rounded-full focus-visible:ring-offset-0",
+                    methodFilter
+                      ? "border-primary/30 text-primary"
+                      : "text-muted-foreground"
+                  )}
+                >
+                  <CreditCard className="h-4 w-4" />
+                  <span className="max-w-[10rem] truncate">
+                    {methodFilterLabel}
+                  </span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+                <DropdownMenuItem onSelect={() => setMethodFilter(null)}>
+                  Todas as formas
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {methodOptions.map((method) => (
+                  <DropdownMenuItem
+                    key={method.slug}
+                    onSelect={() => setMethodFilter(method.slug)}
+                  >
+                    <span
+                      className="mr-2 inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: method.color }}
+                    />
+                    {method.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            {invoiceRows.length > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="rounded-full border-primary/30 text-primary focus-visible:ring-offset-0"
+                onClick={() =>
+                  setExpandedInvoiceIds((current) =>
+                    current.length > 0
+                      ? []
+                      : invoiceRows.map((row) => row.id)
+                  )
+                }
+              >
+                {expandedInvoiceIds.length > 0 ? (
+                  <>
+                    <ChevronUp className="h-4 w-4" />
+                    Recolher fatura
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-4 w-4" />
+                    Listar fatura
+                  </>
+                )}
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative w-full sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Buscar transação"
+                className="pl-9"
+              />
+            </div>
+            {cashAccounts.length > 0 || creditAccounts.length > 0 ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="shrink-0 rounded-xl"
+                    title="Importar"
+                    aria-label="Importar extrato ou fatura"
+                  >
+                    <Upload className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-[14rem]">
+                  {cashAccounts.length > 0 ? (
+                    <>
+                      <DropdownMenuLabel>Conta corrente</DropdownMenuLabel>
+                      {cashAccounts.map((account) => (
+                        <DropdownMenuItem
+                          key={account.id}
+                          onSelect={() => setStatementImportTarget(account)}
+                        >
+                          <BankIcon
+                            bank={account.icon}
+                            bankName={account.bank_name}
+                            size={18}
+                            rounded="full"
+                          />
+                          Extrato · {account.name}
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  ) : null}
+                  {cashAccounts.length > 0 && creditAccounts.length > 0 ? (
+                    <DropdownMenuSeparator />
+                  ) : null}
+                  {creditAccounts.length > 0 ? (
+                    <>
+                      <DropdownMenuLabel>Cartão</DropdownMenuLabel>
+                      {creditAccounts.map((account) => (
+                        <DropdownMenuItem
+                          key={account.id}
+                          onSelect={() => setInvoiceImportTarget(account)}
+                        >
+                          <BankIcon
+                            bank={account.icon}
+                            bankName={account.bank_name}
+                            size={18}
+                            rounded="full"
+                          />
+                          Fatura · {account.name}
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
           </div>
         </div>
-
-        {showSearch ? (
-          <Input
-            autoFocus
-            placeholder="Buscar por descrição, categoria ou conta..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="max-w-md"
-          />
-        ) : null}
 
         <div
           className={cn(
@@ -623,65 +1127,127 @@ export function TransactionsManager({
         <Card className="flex min-h-0 flex-1 flex-col overflow-hidden border-border/70">
           <div className="scrollbar-subtle min-h-0 flex-1 overflow-auto">
             <table
-              className="table-fixed text-sm"
-              style={{ width: tableMinWidth, minWidth: tableMinWidth }}
+              className="w-full table-fixed text-sm"
+              style={{ minWidth: tableMinWidth }}
             >
               <colgroup>
                 <col style={{ width: columnWidths.status }} />
                 <col style={{ width: columnWidths.date }} />
+                <col style={{ width: columnWidths.paymentDate }} />
                 <col style={{ width: columnWidths.description }} />
-                <col style={{ width: columnWidths.institution }} />
                 <col style={{ width: columnWidths.method }} />
-                <col style={{ width: columnWidths.category }} />
-                <col style={{ width: columnWidths.account }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: columnWidths.installments }} />
                 <col style={{ width: columnWidths.amount }} />
                 <col style={{ width: columnWidths.actions }} />
               </colgroup>
               <thead className="sticky top-0 z-10 bg-secondary/95 text-left text-xs uppercase tracking-wide text-muted-foreground backdrop-blur">
                 <tr className="border-b border-border/70">
-                  <th className="px-2 py-3 font-medium">Situação</th>
-                  <th className="px-2 py-3 font-medium">Data</th>
-                  <th className="px-2 py-3 font-medium">Descrição</th>
-                  <th className="px-2 py-3 font-medium">Instituição</th>
-                  <th className="px-2 py-3 font-medium">Forma</th>
-                  <th className="px-2 py-3 font-medium">Categoria</th>
-                  <th className="px-2 py-3 font-medium">Conta</th>
-                  <th className="px-2 py-3 text-right font-medium">Valor</th>
-                  <th className="px-2 py-3 text-right font-medium">Ações</th>
+                  <th className="overflow-hidden px-2 py-3 text-center font-medium">
+                    <span className="sr-only">Situação</span>
+                    <CircleAlert className="mx-auto h-3.5 w-3.5 opacity-70" aria-hidden />
+                  </th>
+                  <th className="overflow-hidden whitespace-nowrap px-2 py-3 text-center font-medium">
+                    <SortHeaderButton column="due" label="Vencimento" />
+                  </th>
+                  <th className="overflow-hidden whitespace-nowrap px-2 py-3 text-center font-medium">
+                    <SortHeaderButton column="payment" label="Pagamento" />
+                  </th>
+                  <th className="overflow-hidden px-2 py-3 font-medium">Descrição</th>
+                  <th className="overflow-hidden px-2 py-3 text-center font-medium">Forma</th>
+                  <th className="overflow-hidden px-2 py-3 text-center font-medium">Categoria</th>
+                  <th className="overflow-hidden px-2 py-3 font-medium">Conta</th>
+                  <th className="overflow-hidden whitespace-nowrap px-2 py-3 text-center font-medium">
+                    Parcelas
+                  </th>
+                  <th className="overflow-hidden whitespace-nowrap px-2 py-3 text-right font-medium">
+                    <SortHeaderButton
+                      column="amount"
+                      label="Valor"
+                      align="right"
+                    />
+                  </th>
+                  <th className="overflow-hidden whitespace-nowrap px-2 py-3 text-center font-medium">
+                    Ações
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {groupedByDate.map(([date, rows]) => {
-                  const invoices = invoiceRows.filter(
-                    (row) => row.date === date
-                  );
-                  const dayIncome = rows
-                    .filter((tx) => tx.type === "income" && tx.is_paid)
-                    .reduce((sum, tx) => sum + Number(tx.amount), 0);
-                  const dayExpense =
-                    rows
-                      .filter((tx) => tx.type === "expense" && tx.is_paid)
-                      .reduce((sum, tx) => sum + Number(tx.amount), 0) +
-                    invoices.reduce((sum, row) => sum + row.total, 0);
-                  const dayNet = dayIncome - dayExpense;
+                {(() => {
+                  const groupByDue = listSort.column === "due";
+                  type DayBucket = {
+                    key: string;
+                    date: string;
+                    rows: DisplayTransaction[];
+                    invoices: (typeof invoiceRows)[number][];
+                  };
 
-                  return (
+                  const buckets: DayBucket[] = [];
+                  for (const item of listSortedItems) {
+                    const canMerge =
+                      groupByDue &&
+                      buckets.length > 0 &&
+                      buckets[buckets.length - 1].date === item.date;
+                    const bucket = canMerge
+                      ? buckets[buckets.length - 1]
+                      : {
+                          key: groupByDue ? item.date : item.id,
+                          date: item.date,
+                          rows: [] as DisplayTransaction[],
+                          invoices: [] as (typeof invoiceRows)[number][],
+                        };
+                    if (!canMerge) buckets.push(bucket);
+
+                    if (item.kind === "tx") {
+                      bucket.rows.push(item.tx);
+                    } else if (item.kind === "invoice-line") {
+                      const existing = bucket.invoices.find(
+                        (invoice) => invoice.id === item.invoice.id
+                      );
+                      if (existing) {
+                        existing.lines = [...existing.lines, item.line];
+                      } else {
+                        bucket.invoices.push({
+                          ...item.invoice,
+                          lines: [item.line],
+                        });
+                      }
+                    } else if (
+                      !bucket.invoices.some(
+                        (invoice) => invoice.id === item.invoice.id
+                      )
+                    ) {
+                      bucket.invoices.push(item.invoice);
+                    }
+                  }
+
+                  return buckets.map((bucket) => (
                     <DateGroup
-                      key={date}
-                      date={date}
-                      rows={rows}
-                      invoices={invoices}
-                      dayNet={dayNet}
+                      key={bucket.key}
+                      date={bucket.date}
+                      rows={bucket.rows}
+                      invoices={bucket.invoices}
+                      transactions={ledgerTransactions}
+                      expandedInvoiceIds={expandedInvoiceIds}
                       pending={pending}
+                      paymentMethods={paymentMethods}
                       onTogglePaid={togglePaid}
                       onEdit={requestEdit}
+                      onDuplicate={requestDuplicate}
                       onDelete={requestDelete}
                       onOpenInvoice={setInvoiceAccountId}
                     />
-                  );
-                })}
+                  ));
+                })()}
               </tbody>
             </table>
+          </div>
+          <div className="shrink-0 border-t border-border/70 bg-secondary/95 px-4 py-2.5 text-right text-xs text-muted-foreground">
+            Saldo atual{" "}
+            <span className="font-semibold text-foreground">
+              {formatCurrency(stats.currentCashBalance)}
+            </span>
           </div>
         </Card>
       ) : (
@@ -718,11 +1284,33 @@ export function TransactionsManager({
       />
 
       <TransactionCreateDialog
-        open={Boolean(editing)}
-        type={editing?.type === "income" ? "income" : "expense"}
+        open={Boolean(editing) || Boolean(duplicating)}
+        type={
+          (editing ?? duplicating)?.type === "income" ? "income" : "expense"
+        }
         transaction={editing}
+        duplicateFrom={duplicating}
         onOpenChange={(open) => {
-          if (!open) setEditing(null);
+          if (!open) {
+            setEditing(null);
+            setDuplicating(null);
+          }
+        }}
+      />
+
+      <StatementImportDialog
+        account={statementImportTarget}
+        open={Boolean(statementImportTarget)}
+        onOpenChange={(open) => {
+          if (!open) setStatementImportTarget(null);
+        }}
+      />
+
+      <InvoiceImportDialog
+        account={invoiceImportTarget}
+        open={Boolean(invoiceImportTarget)}
+        onOpenChange={(open) => {
+          if (!open) setInvoiceImportTarget(null);
         }}
       />
 
@@ -757,10 +1345,13 @@ function DateGroup({
   date,
   rows,
   invoices,
-  dayNet,
+  transactions,
+  expandedInvoiceIds,
   pending,
+  paymentMethods,
   onTogglePaid,
   onEdit,
+  onDuplicate,
   onDelete,
   onOpenInvoice,
 }: {
@@ -771,108 +1362,354 @@ function DateGroup({
     account: AccountWithCredit;
     total: number;
     outstanding: number;
+    lines: InvoiceExpense[];
   }[];
-  dayNet: number;
+  transactions: DisplayTransaction[];
+  expandedInvoiceIds: string[];
   pending: boolean;
+  paymentMethods: PaymentMethodListItem[];
   onTogglePaid: (tx: DisplayTransaction) => void;
   onEdit: (tx: DisplayTransaction) => void;
+  onDuplicate: (tx: DisplayTransaction) => void;
   onDelete: (tx: DisplayTransaction) => void;
   onOpenInvoice: (accountId: string) => void;
 }) {
+  const transactionsById = useMemo(() => {
+    const map = new Map<string, DisplayTransaction>();
+    for (const tx of transactions) map.set(tx.id, tx);
+    return map;
+  }, [transactions]);
+  const [bankDetails, setBankDetails] = useState<{
+    title: string;
+    details: CounterpartyBankDetails;
+  } | null>(null);
+
   return (
     <>
-      {invoices.map((invoice) => (
-        <tr
-          key={invoice.id}
-          className="border-b border-border/50 transition hover:bg-secondary/30"
-        >
-          <td className="px-4 py-3">
-            {invoice.outstanding <= 0 ? (
-              <CheckCircle2 className="h-5 w-5 text-success" />
-            ) : (
-              <CircleAlert className="h-5 w-5 text-destructive" />
+      {invoices.map((invoice, invoiceIndex) => {
+        const expanded = expandedInvoiceIds.includes(invoice.id);
+        return (
+          <Fragment
+            key={`${invoice.id}:${invoice.lines.map((line) => line.id).join("-") || invoiceIndex}`}
+          >
+            {expanded ? null : (
+              <tr className="border-b border-border/50 transition hover:bg-secondary/30">
+                <td className="px-2 py-3 text-center">
+                  {invoice.outstanding <= 0 ? (
+                    <CheckCircle2 className="mx-auto h-5 w-5 text-success" />
+                  ) : (
+                    <CircleAlert className="mx-auto h-5 w-5 text-destructive" />
+                  )}
+                </td>
+                <td className="whitespace-nowrap px-2 py-3 text-center text-muted-foreground">
+                  {formatDate(date, {
+                    day: "2-digit",
+                    month: "2-digit",
+                    year: "numeric",
+                  })}
+                </td>
+                <td className="whitespace-nowrap px-2 py-3 text-center text-muted-foreground">
+                  {invoice.outstanding <= 0 ? (
+                    formatDate(date, {
+                      day: "2-digit",
+                      month: "2-digit",
+                      year: "numeric",
+                    })
+                  ) : (
+                    <span className="text-xs text-muted-foreground">—</span>
+                  )}
+                </td>
+                <td className="px-2 py-3">
+                  <button
+                    type="button"
+                    onClick={() => onOpenInvoice(invoice.account.id)}
+                    className="block w-full truncate text-left font-medium hover:text-primary hover:underline"
+                  >
+                    Fatura {invoice.account.name}
+                  </button>
+                </td>
+                <td className="px-2 py-3 text-center">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{
+                        backgroundColor: getPaymentMethodColor(
+                          "credit",
+                          paymentMethods
+                        ),
+                      }}
+                    />
+                    {getPaymentMethodLabel("credit", paymentMethods)}
+                  </span>
+                </td>
+                <td className="px-2 py-3 text-center">
+                  <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: "#94a3b8" }}
+                    />
+                    <span className="truncate">Fatura</span>
+                  </span>
+                </td>
+                <td className="px-2 py-3">
+                  <span className="inline-flex max-w-full items-center gap-2 text-sm">
+                    <BankIcon
+                      bank={invoice.account.icon}
+                      bankName={invoice.account.bank_name}
+                      size={20}
+                      rounded="full"
+                    />
+                    <span className="truncate">{invoice.account.name}</span>
+                  </span>
+                </td>
+                <td className="px-2 py-3 text-center">
+                  <span className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                    {invoice.lines.length}
+                  </span>
+                </td>
+                <td className="whitespace-nowrap px-2 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => onOpenInvoice(invoice.account.id)}
+                  >
+                    <MoneyAmount
+                      value={invoice.total}
+                      tone="expense"
+                      signed
+                      className="text-sm hover:underline"
+                    />
+                  </button>
+                </td>
+                <td className="px-2 py-3 text-center">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="ghost" size="icon">
+                        <MoreVertical className="h-4 w-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        onSelect={() => onOpenInvoice(invoice.account.id)}
+                      >
+                        <Eye className="h-4 w-4" />
+                        Ver fatura
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </td>
+              </tr>
             )}
-          </td>
-          <td className="whitespace-nowrap px-3 py-3 text-muted-foreground">
-            {formatDate(date, {
-              day: "2-digit",
-              month: "2-digit",
-              year: "numeric",
-            })}
-          </td>
-          <td className="px-2 py-3">
-            <button
-              type="button"
-              onClick={() => onOpenInvoice(invoice.account.id)}
-              className="block w-full truncate text-left font-medium hover:text-primary hover:underline"
-            >
-              Fatura {invoice.account.name}
-            </button>
-          </td>
-          <td className="px-2 py-3">
-            <span className="text-xs text-muted-foreground">—</span>
-          </td>
-          <td className="px-2 py-3">
-            <span className="inline-flex rounded-full bg-secondary px-2 py-1 text-xs font-medium">
-              {paymentMethodLabels.credit}
-            </span>
-          </td>
-          <td className="px-2 py-3">
-            <span className="text-xs text-muted-foreground">Fatura</span>
-          </td>
-          <td className="px-2 py-3">
-            <span className="inline-flex max-w-full items-center gap-2 text-sm">
-              <BankIcon
-                bank={invoice.account.icon}
-                bankName={invoice.account.bank_name}
-                size={20}
-                rounded="full"
-              />
-              <span className="truncate">{invoice.account.name}</span>
-            </span>
-          </td>
-          <td className="px-2 py-3 text-right">
-            <button type="button" onClick={() => onOpenInvoice(invoice.account.id)}>
-              <MoneyAmount
-                value={invoice.total}
-                tone="expense"
-                signed
-                className="text-sm hover:underline"
-              />
-            </button>
-          </td>
-          <td className="px-4 py-3 text-right">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => onOpenInvoice(invoice.account.id)}
-            >
-              Ver
-            </Button>
-          </td>
-        </tr>
-      ))}
+            {expanded
+              ? invoice.lines.map((line) => {
+                  const source = transactionsById.get(line.id);
+                  const title =
+                    transactionDisplayTitle(line.description) ||
+                    line.description ||
+                    `Fatura ${invoice.account.name}`;
+                  const installmentMatch = /parcela\s+(\d+)\s*\/\s*(\d+)/i.exec(
+                    line.description ?? ""
+                  );
+                  const installmentCurrent =
+                    source?.installment_current ??
+                    (installmentMatch ? Number(installmentMatch[1]) : null);
+                  const installmentCount =
+                    source?.installment_count ??
+                    (installmentMatch ? Number(installmentMatch[2]) : null);
+                  return (
+                    <tr
+                      key={`${invoice.id}-${line.id}`}
+                      className="border-b border-border/40 bg-secondary/20 transition hover:bg-secondary/35"
+                    >
+                      <td className="px-2 py-3 text-center">
+                        {source ? (
+                          <button
+                            type="button"
+                            onClick={() => onTogglePaid(source)}
+                            disabled={pending}
+                            className="mx-auto rounded-full p-0.5"
+                            title={line.isPaid ? "Paga" : "Pendente"}
+                          >
+                            {line.isPaid ? (
+                              <CheckCircle2 className="h-5 w-5 text-success" />
+                            ) : (
+                              <CircleAlert className="h-5 w-5 text-destructive" />
+                            )}
+                          </button>
+                        ) : line.isPaid ? (
+                          <CheckCircle2 className="mx-auto h-5 w-5 text-success" />
+                        ) : (
+                          <CircleAlert className="mx-auto h-5 w-5 text-destructive" />
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-3 text-center text-muted-foreground">
+                        {formatDate(line.date, {
+                          day: "2-digit",
+                          month: "2-digit",
+                          year: "numeric",
+                        })}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-3 text-center text-muted-foreground">
+                        {line.isPaid && source?.payment_date ? (
+                          formatDate(source.payment_date, {
+                            day: "2-digit",
+                            month: "2-digit",
+                            year: "numeric",
+                          })
+                        ) : line.isPaid ? (
+                          formatDate(line.date, {
+                            day: "2-digit",
+                            month: "2-digit",
+                            year: "numeric",
+                          })
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-2 py-3">
+                        {source ? (
+                          <button
+                            type="button"
+                            onClick={() => onEdit(source)}
+                            className="block w-full truncate text-left font-medium hover:text-primary hover:underline"
+                            title={title}
+                          >
+                            {title}
+                          </button>
+                        ) : (
+                          <span className="block truncate font-medium" title={title}>
+                            {title}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-2 py-3 text-center">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: getPaymentMethodColor(
+                                "credit",
+                                paymentMethods
+                              ),
+                            }}
+                          />
+                          {getPaymentMethodLabel("credit", paymentMethods)}
+                        </span>
+                      </td>
+                      <td className="px-2 py-3 text-center">
+                        {line.category ? (
+                          <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: "#94a3b8" }}
+                            />
+                            <span className="truncate">{line.category}</span>
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-2 py-3">
+                        <span className="inline-flex max-w-full items-center gap-2 text-sm">
+                          <BankIcon
+                            bank={invoice.account.icon}
+                            bankName={invoice.account.bank_name}
+                            size={20}
+                            rounded="full"
+                          />
+                          <span className="truncate">{invoice.account.name}</span>
+                        </span>
+                      </td>
+                      <td className="px-2 py-3 text-center">
+                        {installmentCount && installmentCurrent ? (
+                          <span className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                            {installmentCurrent}/{installmentCount}
+                          </span>
+                        ) : source?.is_recurring ||
+                          source?.is_projected ||
+                          line.isRecurring ? (
+                          <span
+                            className="inline-flex items-center rounded-full bg-sky-500/15 px-2 py-1 text-xs font-medium text-sky-700 dark:text-sky-300"
+                            title="Despesa fixa"
+                          >
+                            Fixa
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="whitespace-nowrap px-2 py-3 text-right">
+                        <MoneyAmount
+                          value={line.amount}
+                          tone="expense"
+                          signed
+                          className="text-sm"
+                        />
+                      </td>
+                      <td className="px-2 py-3 text-center">
+                        {source ? (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                disabled={pending}
+                              >
+                                <MoreVertical className="h-4 w-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem onSelect={() => onEdit(source)}>
+                                <Pencil className="h-4 w-4" />
+                                Editar
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={() => onDuplicate(source)}
+                              >
+                                <Copy className="h-4 w-4" />
+                                Duplicar
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                onSelect={() => onDelete(source)}
+                                className="text-destructive focus:text-destructive"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                                Excluir
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })
+              : null}
+          </Fragment>
+        );
+      })}
       {rows.map((tx) => {
         const positive = tx.type === "income";
         const category = tx.categories as CategoryRel;
         const account = tx.accounts as AccountRel;
-        const parsed = splitTransactionDescription(tx.description);
         const title =
-          parsed.label ||
+          transactionDisplayTitle(tx.description) ||
           category?.name ||
           (positive ? "Receita" : "Despesa");
+        const counterpartyBank = parseCounterpartyBankNotes(
+          tx.notes,
+          tx.description
+        );
         const method = tx.payment_method as PaymentMethod | null;
         return (
           <tr
             key={tx.id}
             className="border-b border-border/50 transition hover:bg-secondary/30"
           >
-            <td className="px-4 py-3">
+            <td className="px-2 py-3 text-center">
               <button
                 type="button"
                 onClick={() => onTogglePaid(tx)}
                 disabled={pending || tx.type === "transfer"}
-                className="rounded-full p-0.5"
+                className="mx-auto rounded-full p-0.5"
                 title={tx.is_paid ? "Paga" : "Pendente"}
               >
                 {tx.is_paid ? (
@@ -882,55 +1719,63 @@ function DateGroup({
                 )}
               </button>
             </td>
-            <td className="whitespace-nowrap px-3 py-3 text-muted-foreground">
+            <td className="whitespace-nowrap px-2 py-3 text-center text-muted-foreground">
               {formatDate(date, {
                 day: "2-digit",
                 month: "2-digit",
                 year: "numeric",
               })}
             </td>
+            <td className="whitespace-nowrap px-2 py-3 text-center text-muted-foreground">
+              {tx.is_paid && tx.payment_date ? (
+                formatDate(tx.payment_date, {
+                  day: "2-digit",
+                  month: "2-digit",
+                  year: "numeric",
+                })
+              ) : tx.is_paid ? (
+                formatDate(date, {
+                  day: "2-digit",
+                  month: "2-digit",
+                  year: "numeric",
+                })
+              ) : (
+                <span className="text-xs text-muted-foreground">—</span>
+              )}
+            </td>
             <td className="px-2 py-3">
               <button
                 type="button"
                 onClick={() => onEdit(tx)}
-                className="flex w-full min-w-0 flex-col gap-1 text-left"
+                className="flex w-full min-w-0 items-center gap-1.5 text-left"
               >
-                <span className="block truncate font-medium hover:text-primary hover:underline" title={title}>
+                <span
+                  className="truncate font-medium hover:text-primary hover:underline"
+                  title={title}
+                >
                   {title}
                 </span>
-                <div className="flex flex-wrap gap-1">
-                  {tx.is_recurring ? (
-                    <Badge variant="secondary" className="text-[10px]">
-                      {positive ? "receita fixa" : "despesa fixa"}
-                    </Badge>
-                  ) : null}
-                  {tx.installment_count && tx.installment_current ? (
-                    <Badge variant="secondary" className="text-[10px]">
-                      {tx.installment_current}/{tx.installment_count}
-                    </Badge>
-                  ) : null}
-                </div>
               </button>
             </td>
-            <td className="px-2 py-3">
-              {parsed.contact ? (
-                <span className="block truncate text-sm font-medium" title={parsed.contact}>
-                  {parsed.contact}
-                </span>
-              ) : (
-                <span className="text-xs text-muted-foreground">—</span>
-              )}
-            </td>
-            <td className="px-2 py-3">
+            <td className="px-2 py-3 text-center">
               {method ? (
-                <span className="inline-flex rounded-full bg-secondary px-2 py-1 text-xs font-medium">
-                  {paymentMethodLabels[method]}
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: getPaymentMethodColor(
+                        method,
+                        paymentMethods
+                      ),
+                    }}
+                  />
+                  {getPaymentMethodLabel(method, paymentMethods)}
                 </span>
               ) : (
                 <span className="text-xs text-muted-foreground">—</span>
               )}
             </td>
-            <td className="px-2 py-3">
+            <td className="px-2 py-3 text-center">
               {category?.name ? (
                 <span className="inline-flex max-w-full items-center gap-1.5 rounded-full bg-secondary px-2 py-1 text-xs font-medium">
                   <span
@@ -958,7 +1803,28 @@ function DateGroup({
                 <span className="text-xs text-muted-foreground">—</span>
               )}
             </td>
-            <td className="px-2 py-3 text-right">
+            <td className="px-2 py-3 text-center">
+              {tx.installment_count && tx.installment_current ? (
+                <span className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium">
+                  {tx.installment_current}/{tx.installment_count}
+                </span>
+              ) : tx.is_recurring || tx.is_projected ? (
+                <span
+                  className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium"
+                  title={positive ? "Receita fixa" : "Despesa fixa"}
+                >
+                  Fixa
+                </span>
+              ) : (
+                <span
+                  className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium text-muted-foreground"
+                  title="Lançamento avulso"
+                >
+                  Avulso
+                </span>
+              )}
+            </td>
+            <td className="whitespace-nowrap px-2 py-3 text-right">
               <MoneyAmount
                 value={Number(tx.amount)}
                 tone={positive ? "income" : "expense"}
@@ -966,7 +1832,7 @@ function DateGroup({
                 className="text-sm"
               />
             </td>
-            <td className="px-4 py-3 text-right">
+            <td className="px-2 py-3 text-center">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="ghost" size="icon" disabled={pending}>
@@ -978,6 +1844,20 @@ function DateGroup({
                     <Pencil className="h-4 w-4" />
                     Editar
                   </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onDuplicate(tx)}>
+                    <Copy className="h-4 w-4" />
+                    Duplicar
+                  </DropdownMenuItem>
+                  {counterpartyBank ? (
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        setBankDetails({ title, details: counterpartyBank })
+                      }
+                    >
+                      <Landmark className="h-4 w-4" />
+                      Banco de origem
+                    </DropdownMenuItem>
+                  ) : null}
                   <DropdownMenuItem
                     onSelect={() => onDelete(tx)}
                     className="text-destructive focus:text-destructive"
@@ -991,17 +1871,43 @@ function DateGroup({
           </tr>
         );
       })}
-      <tr className="border-b border-border/70 bg-secondary/50">
-        <td
-          colSpan={9}
-          className="px-4 py-2 text-right text-xs text-muted-foreground"
-        >
-          Saldo do final do dia{" "}
-          <span className="font-semibold text-foreground">
-            {formatCurrency(dayNet)}
-          </span>
-        </td>
-      </tr>
+      <Dialog
+        open={Boolean(bankDetails)}
+        onOpenChange={(open) => {
+          if (!open) setBankDetails(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Banco de origem</DialogTitle>
+            <DialogDescription>
+              {bankDetails?.title
+                ? `Recebido de ${bankDetails.title}`
+                : "Dados do banco da contraparte"}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 rounded-xl border border-border/70 bg-secondary/40 px-4 py-3">
+            {(
+              [
+                ["Banco", bankDetails?.details.bankFull || bankDetails?.details.bank],
+                ["Código", bankDetails?.details.compe],
+                ["Agência", bankDetails?.details.agency],
+                ["Conta", bankDetails?.details.account],
+                ["Documento", bankDetails?.details.document],
+              ] as const
+            )
+              .filter(([, value]) => Boolean(value))
+              .map(([label, value]) => (
+                <div key={label}>
+                  <p className="text-xs uppercase tracking-wide text-muted-foreground">
+                    {label}
+                  </p>
+                  <p className="text-sm font-semibold">{value}</p>
+                </div>
+              ))}
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

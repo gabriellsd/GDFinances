@@ -1,9 +1,5 @@
 import { z } from "zod";
-import {
-  accountTypes,
-  currencies,
-  paymentMethods,
-} from "@/lib/constants";
+import { accountTypes, currencies } from "@/lib/constants";
 
 export const accountSchema = z
   .object({
@@ -15,6 +11,7 @@ export const accountSchema = z
     currency: z.enum(currencies),
     initial_balance: z.coerce.number().default(0),
     is_active: z.boolean().default(true),
+    default_due_day: z.coerce.number().int().min(1).max(31).optional().nullable(),
     card_number: z.string().optional().nullable(),
     credit_limit: z.coerce.number().optional().nullable(),
     closing_day: z.coerce.number().int().min(1).max(31).optional().nullable(),
@@ -73,16 +70,22 @@ export const categorySchema = z.object({
   parent_id: z.string().uuid().nullable().optional(),
 });
 
+export const paymentMethodSchema = z.object({
+  name: z.string().min(2, "Informe o nome da forma"),
+  color: z.string().min(4),
+});
+
 export const transactionSchema = z
   .object({
     type: z.enum(["income", "expense"]),
     amount: z.coerce.number().positive("Informe um valor maior que zero"),
     account_id: z.string().uuid("Selecione uma conta"),
     category_id: z.string().uuid().nullable().optional(),
-    date: z.string().min(1, "Informe a data"),
+    date: z.string().min(1, "Informe o vencimento"),
+    payment_date: z.string().optional().nullable(),
     description: z.string().optional().nullable(),
     notes: z.string().optional().nullable(),
-    payment_method: z.enum(paymentMethods).nullable().optional(),
+    payment_method: z.string().min(1).nullable().optional(),
     is_paid: z.boolean().default(true),
     recurrence: z.enum(["once", "fixed", "installment"]).default("once"),
     installment_count: z.coerce.number().int().min(2).max(48).optional().nullable(),
@@ -98,10 +101,21 @@ export const transactionSchema = z
         });
       }
     }
+    if (data.is_paid) {
+      const paidOn = data.payment_date || data.date;
+      if (!paidOn) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["payment_date"],
+          message: "Informe a data de pagamento",
+        });
+      }
+    }
   });
 
 export type AccountInput = z.infer<typeof accountSchema>;
 export type CategoryInput = z.infer<typeof categorySchema>;
+export type PaymentMethodInput = z.infer<typeof paymentMethodSchema>;
 export type TransactionInput = z.infer<typeof transactionSchema>;
 
 export function extractCardLastFour(cardNumber?: string | null) {

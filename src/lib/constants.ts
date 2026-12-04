@@ -55,10 +55,12 @@ export function getPaymentMethodsForAccountType(
 
 export function getDefaultPaymentMethod(
   accountType: (typeof accountTypes)[number] | undefined | null,
-  preferred?: (typeof paymentMethods)[number] | null
+  preferred?: string | null
 ) {
   const allowed = getPaymentMethodsForAccountType(accountType);
-  if (preferred && allowed.includes(preferred)) return preferred;
+  if (preferred && (allowed as readonly string[]).includes(preferred)) {
+    return preferred;
+  }
   return allowed[0] ?? null;
 }
 

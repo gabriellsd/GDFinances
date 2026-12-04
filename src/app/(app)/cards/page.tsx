@@ -6,6 +6,8 @@
 import { listTransactions } from "@/features/transactions/actions";
 import { CardsManager } from "@/features/credit-cards/components/cards-manager";
 
+export const dynamic = "force-dynamic";
+
 export default async function CardsPage() {
   await Promise.all([
     syncCashBalancesFromTransactions(),

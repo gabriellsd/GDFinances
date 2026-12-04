@@ -7,6 +7,7 @@ import { CategoryCreateDialog } from "@/features/create/components/category-crea
 
 export function GlobalCreateHost() {
   const createIntent = useUIStore((s) => s.createIntent);
+  const createAccountId = useUIStore((s) => s.createAccountId);
   const closeCreate = useUIStore((s) => s.closeCreate);
 
   return (
@@ -14,6 +15,7 @@ export function GlobalCreateHost() {
       <TransactionCreateDialog
         open={createIntent === "income"}
         type="income"
+        preferredAccountId={createAccountId}
         onOpenChange={(open) => {
           if (!open) closeCreate();
         }}
@@ -21,6 +23,7 @@ export function GlobalCreateHost() {
       <TransactionCreateDialog
         open={createIntent === "expense"}
         type="expense"
+        preferredAccountId={createAccountId}
         onOpenChange={(open) => {
           if (!open) closeCreate();
         }}

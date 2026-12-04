@@ -6,13 +6,15 @@ import { categorySchema, type CategoryInput } from "@/lib/validations/finance";
 import type { Category } from "@/types";
 import type { ActionResult } from "@/features/accounts/actions";
 
+export type CategoryListItem = Category & { transaction_count: number };
+
 export async function listCategories(
   type?: "income" | "expense"
-): Promise<Category[]> {
+): Promise<CategoryListItem[]> {
   const { supabase, user } = await requireUser();
   let query = supabase
     .from("categories")
-    .select("*")
+    .select("*, transactions(count)")
     .eq("user_id", user.id)
     .order("name", { ascending: true });
 
@@ -22,7 +24,16 @@ export async function listCategories(
 
   const { data, error } = await query;
   if (error) throw new Error(error.message);
-  return (data ?? []) as Category[];
+
+  return (data ?? []).map((row) => {
+    const { transactions, ...category } = row as Category & {
+      transactions?: { count: number | null }[] | null;
+    };
+    return {
+      ...(category as Category),
+      transaction_count: Number(transactions?.[0]?.count ?? 0),
+    };
+  });
 }
 
 export async function createCategory(

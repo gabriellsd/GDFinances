@@ -107,9 +107,6 @@ export function InvoiceDetailsDialog({
               Anterior
             </Button>
             <div className="min-w-0 flex-1 text-center">
-              <p className="text-sm text-muted-foreground">
-                {cursor ? formatCycle(cursor) : ""}
-              </p>
               <p className="text-sm text-muted-foreground">{dueText}</p>
             </div>
             <Button type="button" variant="outline" size="sm" onClick={() => shift(1)}>
