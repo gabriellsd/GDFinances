@@ -22,7 +22,9 @@ export default async function TransactionsPage({
         ? "expense"
         : tipo === "pendentes"
           ? "pending"
-          : "all";
+          : tipo === "todas"
+            ? "all"
+            : "scheduled";
 
   await syncCashBalancesFromTransactions();
   const [transactions, accounts, categories, paymentMethods] =

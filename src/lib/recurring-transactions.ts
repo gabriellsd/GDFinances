@@ -47,6 +47,10 @@ function occurrenceDateISO(
 const SERIES_NOISE =
   /\b(ltda|l\.?t\.?d\.?a\.?|s\.?\s*a\.?|s\/a|eireli|me|epp|gmbh|inc|corp|company|co)\b/gi;
 
+/** NuBank e afins usam rótulos diferentes p/ a mesma parcela de empréstimo. */
+const LOAN_INSTALLMENT_ALIASES =
+  /\b(resgate de emprestimo|pagamento de parcela de emprestimo|parcela de emprestimo|pagamento emprestimo)\b/g;
+
 export function normalizeRecurringTitle(
   description: string | null | undefined
 ) {
@@ -54,7 +58,8 @@ export function normalizeRecurringTitle(
     transactionDisplayTitle(description) ||
     stripInstallmentSuffix(description) ||
     "";
-  return normalizeCategoryKey(title.replace(SERIES_NOISE, " "));
+  const normalized = normalizeCategoryKey(title.replace(SERIES_NOISE, " "));
+  return normalized.replace(LOAN_INSTALLMENT_ALIASES, "emprestimo parcela");
 }
 
 /**
@@ -73,6 +78,26 @@ export function recurringSeriesKey(tx: {
   ].join("|");
 }
 
+/** Primeiras palavras genéricas demais p/ casar só pela marca. */
+const GENERIC_SERIES_BRANDS = new Set([
+  "mercado",
+  "pagamento",
+  "pag",
+  "compra",
+  "transferencia",
+  "transferencias",
+  "pix",
+  "debito",
+  "credito",
+  "envio",
+  "recebido",
+  "recebimento",
+  "fatura",
+  "parcela",
+  "servico",
+  "servicos",
+]);
+
 /** Sobreposição de tokens p/ casar "DBUG SERVICOS" com "DBUG SERVICOS DIGITAIS LTDA". */
 export function recurringTitlesLooselyMatch(
   a: string | null | undefined,
@@ -82,9 +107,30 @@ export function recurringTitlesLooselyMatch(
   const nb = normalizeRecurringTitle(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  if (na.includes(nb) || nb.includes(na)) return true;
-  const ta = new Set(na.split(" ").filter((t) => t.length >= 3));
-  const tb = new Set(nb.split(" ").filter((t) => t.length >= 3));
+  // Contenção de frase (não de token curto): evita "tim" ⊂ "emprestimo".
+  const shorter = na.length <= nb.length ? na : nb;
+  const longer = na.length <= nb.length ? nb : na;
+  if (shorter.length >= 6 && longer.includes(shorter)) return true;
+  // Ambos são parcela de empréstimo (resgate ↔ pagamento de parcela).
+  if (na.includes("emprestimo parcela") && nb.includes("emprestimo parcela")) {
+    return true;
+  }
+
+  const wa = na.split(" ").filter(Boolean);
+  const wb = nb.split(" ").filter(Boolean);
+  // Extrato curto vs razão social: "DBUG Telecom" ≈ "DBUG SERVICOS DIGITAIS LTDA".
+  if (
+    wa[0] &&
+    wa[0] === wb[0] &&
+    wa[0].length >= 4 &&
+    !GENERIC_SERIES_BRANDS.has(wa[0]) &&
+    (wa.length <= 2 || wb.length <= 2)
+  ) {
+    return true;
+  }
+
+  const ta = new Set(wa.filter((t) => t.length >= 3));
+  const tb = new Set(wb.filter((t) => t.length >= 3));
   if (ta.size === 0 || tb.size === 0) return false;
   let inter = 0;
   for (const t of ta) if (tb.has(t)) inter += 1;
@@ -106,10 +152,19 @@ export function expandRecurringForMonth<T extends RecurringExpandableTransaction
     (tx) => tx.date.slice(0, 7) === monthKey
   );
 
-  // Qualquer lançamento real da série no mês (mesmo com outro valor) cobre a prevista.
-  const seriesCoveredInMonth = new Set(
-    realInMonth.map((tx) => recurringSeriesKey(tx))
-  );
+  // Qualquer lançamento real da série no mês (mesmo com outro valor / nome curto no extrato) cobre a prevista.
+  const realSeriesKeys = new Set(realInMonth.map((tx) => recurringSeriesKey(tx)));
+
+  function seriesCoveredByReal(template: T) {
+    const key = recurringSeriesKey(template);
+    if (realSeriesKeys.has(key)) return true;
+    return realInMonth.some(
+      (tx) =>
+        tx.type === template.type &&
+        tx.account_id === template.account_id &&
+        recurringTitlesLooselyMatch(tx.description, template.description)
+    );
+  }
 
   const projected: Array<T & { is_projected?: boolean; source_id?: string }> =
     [];
@@ -132,8 +187,7 @@ export function expandRecurringForMonth<T extends RecurringExpandableTransaction
     if (monthKey < startKey) continue;
     if (monthKey === startKey) continue;
 
-    const key = recurringSeriesKey(tx);
-    if (seriesCoveredInMonth.has(key)) continue;
+    if (seriesCoveredByReal(tx)) continue;
 
     const date = occurrenceDateISO(tx.date, year, monthIndex0);
 

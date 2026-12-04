@@ -79,8 +79,19 @@ type RawLine = {
   credit: boolean;
 };
 
+/** Ruído de fatura/extrato que não vira lançamento. */
 const SKIP_DESCRIPTION =
-  /^(pagamento(\s+de)?\s+fatura|pagto(\s+fatura)?|pagamento recebido|saldo(\s+(anterior|devedor))?|total da fatura|fatura anterior)\b/i;
+  /^(pagamento recebido|saldo(\s+(anterior|devedor))?|total da fatura|fatura anterior)\b/i;
+
+/** Pagamento da fatura do cartão no extrato da conta corrente. */
+const INVOICE_PAYMENT_DESCRIPTION =
+  /^(pagamento(\s+de)?\s+fatura|pagto(\s+de)?\s+fatura)\b/i;
+
+export function isCreditInvoicePaymentDescription(
+  description: string | null | undefined
+) {
+  return INVOICE_PAYMENT_DESCRIPTION.test((description ?? "").trim());
+}
 
 export type BankStatementLine = InvoiceLine & {
   type: "income" | "expense";
@@ -98,12 +109,29 @@ export function parseBankStatement(raw: string): BankStatementLine[] {
 
   for (const line of parseRawStatement(raw)) {
     if (line.amount === 0) continue;
-    if (SKIP_DESCRIPTION.test(line.description.trim())) continue;
+    const rawDescription = line.description.trim();
+    if (SKIP_DESCRIPTION.test(rawDescription)) continue;
 
     const amount = roundMoney(Math.abs(line.amount));
     if (amount <= 0 || amount > 10_000_000) continue;
 
     const originalDescription = line.description || "Lançamento";
+    // Pagamento de fatura: mantém o rótulo canônico p/ o import quitar o cartão.
+    if (isCreditInvoicePaymentDescription(originalDescription)) {
+      const key = `${line.date}|expense|pagamento de fatura|${amount.toFixed(2)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push({
+        date: line.date,
+        description: "Pagamento de fatura",
+        amount,
+        type: "expense",
+        paymentMethod: "debit",
+        notes: "Pagamento de fatura (extrato)",
+      });
+      continue;
+    }
+
     const type: "income" | "expense" =
       line.credit || line.amount > 0 ? "income" : "expense";
     const description =
@@ -147,7 +175,8 @@ function toExpenses(lines: RawLine[]): InvoiceLine[] {
     (line) =>
       line.amount !== 0 &&
       !line.credit &&
-      !SKIP_DESCRIPTION.test(line.description.trim())
+      !SKIP_DESCRIPTION.test(line.description.trim()) &&
+      !isCreditInvoicePaymentDescription(line.description)
   );
 
   const negatives = usable.filter((line) => line.amount < 0);

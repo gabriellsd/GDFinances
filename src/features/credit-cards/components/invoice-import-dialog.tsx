@@ -12,13 +12,54 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { importCreditCardInvoice } from "@/features/transactions/actions";
 import {
-  expandInvoiceInstallments,
-  parseInvoiceStatement,
-} from "@/lib/invoice-import";
+  importCreditCardInvoice,
+  previewCreditCardInvoice,
+} from "@/features/transactions/actions";
+import { parseInvoiceStatement } from "@/lib/invoice-import";
+import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/utils/format";
 import type { AccountWithCredit } from "@/types";
+
+type PreviewItem = {
+  status: "skip" | "skip_covered" | "insert";
+  description: string;
+  amount: number;
+  date: string;
+  slot: "previous" | "current" | "future";
+};
+
+type PreviewStats = {
+  total: number;
+  skip: number;
+  confirm: number;
+  insert: number;
+};
+
+function statusLabel(item: PreviewItem) {
+  switch (item.status) {
+    case "insert":
+      return item.slot === "previous"
+        ? "Novo (histórico)"
+        : item.slot === "future"
+          ? "Novo (futuro)"
+          : "Novo";
+    case "skip":
+      return "Já existe";
+    case "skip_covered":
+      return "Já coberto";
+  }
+}
+
+function statusClass(status: PreviewItem["status"]) {
+  switch (status) {
+    case "insert":
+      return "bg-sky-500/15 text-sky-700 dark:text-sky-300";
+    case "skip":
+    case "skip_covered":
+      return "bg-secondary text-muted-foreground";
+  }
+}
 
 export function InvoiceImportDialog({
   account,
@@ -33,18 +74,21 @@ export function InvoiceImportDialog({
   const fileRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
+  const [previewItems, setPreviewItems] = useState<PreviewItem[]>([]);
+  const [previewStats, setPreviewStats] = useState<PreviewStats | null>(null);
+  const [previewPending, setPreviewPending] = useState(false);
   const [pending, startTransition] = useTransition();
 
   const lines = useMemo(() => parseInvoiceStatement(text), [text]);
-  const expanded = useMemo(() => expandInvoiceInstallments(lines), [lines]);
-  const previousCount = expanded.filter((line) => line.slot === "previous").length;
-  const futureCount = expanded.filter((line) => line.slot === "future").length;
   const total = lines.reduce((sum, line) => sum + line.amount, 0);
   const ready = Boolean(fileName) || Boolean(text.trim());
 
   function reset() {
     setText("");
     setFileName(null);
+    setPreviewItems([]);
+    setPreviewStats(null);
+    setPreviewPending(false);
     if (fileRef.current) fileRef.current.value = "";
   }
 
@@ -58,10 +102,44 @@ export function InvoiceImportDialog({
     if (!open) return;
     setText("");
     setFileName(null);
+    setPreviewItems([]);
+    setPreviewStats(null);
     if (fileRef.current) fileRef.current.value = "";
     const timer = window.setTimeout(() => fileRef.current?.click(), 0);
     return () => window.clearTimeout(timer);
   }, [open, account?.id]);
+
+  useEffect(() => {
+    if (!open || !account || lines.length === 0) {
+      setPreviewItems([]);
+      setPreviewStats(null);
+      setPreviewPending(false);
+      return;
+    }
+
+    let cancelled = false;
+    setPreviewPending(true);
+
+    void (async () => {
+      const result = await previewCreditCardInvoice({
+        accountId: account.id,
+        lines,
+      });
+      if (cancelled) return;
+      setPreviewPending(false);
+      if (result.error || !result.data) {
+        setPreviewItems([]);
+        setPreviewStats(null);
+        return;
+      }
+      setPreviewItems(result.data.items);
+      setPreviewStats(result.data.stats);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, account, lines]);
 
   function readFile(file: File) {
     if (file.size > 2_000_000) {
@@ -122,17 +200,18 @@ export function InvoiceImportDialog({
       if (inserted === 0) {
         toast.message("Esses lançamentos já estavam na fatura.");
       } else {
-        const imported =
+        const parts: string[] = [];
+        parts.push(
           inserted === 1
-            ? "1 lançamento importado na fatura"
-            : `${inserted} lançamentos importados na fatura`;
-        const already =
-          skipped > 0
-            ? skipped === 1
-              ? " · 1 já existia"
-              : ` · ${skipped} já existiam`
-            : "";
-        toast.success(`${imported}${already}`);
+            ? "1 lançamento novo"
+            : `${inserted} lançamentos novos`
+        );
+        if (skipped > 0) {
+          parts.push(
+            skipped === 1 ? "1 ignorado" : `${skipped} ignorados`
+          );
+        }
+        toast.success(parts.join(" · "));
       }
 
       reset();
@@ -140,6 +219,8 @@ export function InvoiceImportDialog({
       router.refresh();
     });
   }
+
+  const listItems = previewItems.length > 0 ? previewItems : null;
 
   return (
     <>
@@ -159,19 +240,20 @@ export function InvoiceImportDialog({
           else onOpenChange(true);
         }}
       >
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
+        <DialogContent className="flex h-[min(92vh,920px)] w-[min(1120px,calc(100vw-2rem))] max-w-none flex-col overflow-hidden sm:max-w-none">
+          <DialogHeader className="shrink-0">
             <DialogTitle>
               Importar fatura
               {account ? ` · ${account.name}` : ""}
             </DialogTitle>
           </DialogHeader>
 
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex min-h-0 flex-1 flex-col gap-4">
+            <div className="flex shrink-0 flex-wrap items-center gap-3 py-1">
               <Button
                 type="button"
                 variant="outline"
+                className="shrink-0"
                 onClick={() => fileRef.current?.click()}
                 disabled={pending}
               >
@@ -179,67 +261,85 @@ export function InvoiceImportDialog({
                 Trocar arquivo
               </Button>
               {fileName ? (
-                <span className="truncate text-sm text-muted-foreground">
+                <span className="min-w-0 truncate text-sm text-muted-foreground">
                   {fileName}
                 </span>
               ) : null}
             </div>
 
             {text.trim() && lines.length === 0 ? (
-              <p className="text-sm text-destructive" role="alert">
+              <p className="shrink-0 text-sm text-destructive" role="alert">
                 Não reconheci lançamentos. O arquivo precisa ter data, descrição
                 e valor.
               </p>
             ) : null}
 
             {lines.length > 0 ? (
-              <div className="overflow-hidden rounded-xl border border-border">
-                <ul className="max-h-52 divide-y divide-border overflow-y-auto">
-                  {lines.map((line) => (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border">
+                <ul className="min-h-0 flex-1 divide-y divide-border overflow-y-auto">
+                  {(listItems ??
+                    lines.map((line) => ({
+                      status: "insert" as const,
+                      description: line.description,
+                      amount: line.amount,
+                      date: line.date,
+                      slot: "current" as const,
+                    }))
+                  ).map((item) => (
                     <li
-                      key={`${line.date}-${line.description}-${line.amount}`}
+                      key={`${item.status}-${item.date}-${item.description}-${item.amount}-${item.slot}`}
                       className="flex items-center justify-between gap-3 px-3 py-2 text-sm"
                     >
                       <div className="min-w-0">
-                        <p className="truncate font-medium">{line.description}</p>
+                        <div className="flex min-w-0 items-center gap-2">
+                          <p className="truncate font-medium">
+                            {item.description}
+                          </p>
+                          <span
+                            className={cn(
+                              "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
+                              statusClass(item.status)
+                            )}
+                          >
+                            {previewPending && !listItems
+                              ? "…"
+                              : statusLabel(item)}
+                          </span>
+                        </div>
                         <p className="text-xs text-muted-foreground">
-                          {formatInvoiceDate(line.date)}
+                          {formatInvoiceDate(item.date)}
                         </p>
                       </div>
-                      <span className="shrink-0 tabular-nums">
-                        {formatCurrency(line.amount)}
+                      <span className="shrink-0 tabular-nums text-destructive">
+                        −{formatCurrency(item.amount)}
                       </span>
                     </li>
                   ))}
                 </ul>
-                <div className="space-y-1 border-t border-border bg-secondary/40 px-3 py-2 text-sm">
+                <div className="shrink-0 space-y-1 border-t border-border bg-secondary/40 px-3 py-2 text-sm">
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground">
-                      {lines.length === 1
-                        ? "1 lançamento"
-                        : `${lines.length} lançamentos`}
+                      {previewStats
+                        ? `${previewStats.total} no arquivo · ${previewStats.insert} novos · ${previewStats.skip} ignorados`
+                        : lines.length === 1
+                          ? "1 lançamento"
+                          : `${lines.length} lançamentos`}
                     </span>
                     <span className="font-semibold tabular-nums">
                       {formatCurrency(total)}
                     </span>
                   </div>
-                  {previousCount > 0 || futureCount > 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      {previousCount > 0
-                        ? `${previousCount} parcelas anteriores serão registradas sem entrar no total. `
-                        : ""}
-                      {futureCount > 0
-                        ? `${futureCount} parcelas futuras entram no total. `
-                        : ""}
-                      O que já existir não é alterado.
-                    </p>
-                  ) : null}
+                  <p className="text-xs text-muted-foreground">
+                    Mesmo fluxo do extrato: o que já existe ou é espelho (Pix no
+                    Crédito) não duplica.
+                    {previewPending ? " · analisando…" : ""}
+                  </p>
                 </div>
               </div>
             ) : null}
           </div>
 
-          <DialogFooter>
+          <DialogFooter className="shrink-0">
             <Button
               type="button"
               variant="outline"

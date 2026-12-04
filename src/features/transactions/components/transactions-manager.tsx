@@ -74,6 +74,7 @@ import {
 import {
   deleteTransaction,
   materializeRecurringOccurrence,
+  setTransactionPaid,
   updateTransaction,
   type TransactionWithRelations,
 } from "@/features/transactions/actions";
@@ -88,6 +89,7 @@ import {
   type InvoiceCycle,
   type InvoiceExpense,
 } from "@/lib/credit-invoice";
+import { isCreditInvoicePaymentDescription } from "@/lib/invoice-import";
 import {
   getPaymentMethodColor,
   getPaymentMethodLabel,
@@ -102,7 +104,19 @@ import type { AccountWithCredit, Category, PaymentMethod } from "@/types";
 
 type DisplayTransaction = RecurringDisplay<TransactionWithRelations>;
 
-type FilterType = "all" | "income" | "expense" | "pending";
+type FilterType = "all" | "scheduled" | "income" | "expense" | "pending";
+
+function isScheduledTransaction(tx: {
+  is_recurring?: boolean | null;
+  is_projected?: boolean;
+  installment_count?: number | null;
+}) {
+  return (
+    Boolean(tx.is_recurring) ||
+    Boolean(tx.is_projected) ||
+    Number(tx.installment_count ?? 0) >= 2
+  );
+}
 
 type AccountRel = {
   id?: string;
@@ -124,7 +138,7 @@ export function TransactionsManager({
   accounts,
   categories,
   paymentMethods = [],
-  initialFilter = "all",
+  initialFilter = "scheduled",
 }: {
   transactions: TransactionWithRelations[];
   accounts: AccountWithCredit[];
@@ -304,6 +318,7 @@ export function TransactionsManager({
       paidTotal: number;
       outstanding: number;
       date: string;
+      lineCount: number;
       lines: InvoiceExpense[];
     }[] = [];
 
@@ -322,21 +337,38 @@ export function TransactionsManager({
         financeMonth.year,
         financeMonth.month
       );
-      const lines = listInvoiceExpenses(ledgerTransactions, account.id, cycle);
-      if (lines.length === 0) continue;
+      const allLines = listInvoiceExpenses(
+        ledgerTransactions,
+        account.id,
+        cycle
+      );
+      if (allLines.length === 0) continue;
 
-      const outstanding = lines
+      // Totais da fatura = ciclo inteiro (igual ao OFX). O filtro "Fixas e
+      // parcelas" só restringe quais linhas aparecem ao expandir.
+      const outstanding = allLines
         .filter((line) => !line.isPaid)
         .reduce((sum, line) => sum + line.amount, 0);
       if (filter === "income") continue;
       if (filter === "pending" && outstanding <= 0) continue;
 
-      const total = lines.reduce((sum, line) => sum + line.amount, 0);
+      const total = allLines.reduce((sum, line) => sum + line.amount, 0);
+      const lines =
+        filter === "scheduled"
+          ? allLines.filter(
+              (line) =>
+                Boolean(line.isRecurring) ||
+                Number(line.installmentCount ?? 0) >= 2 ||
+                /parcela\s+\d+\s*\/\s*\d+/i.test(line.description) ||
+                /\(\d+\s*\/\s*\d+\)/.test(line.description)
+            )
+          : allLines;
+
       if (query) {
         const haystack = [
           account.name,
           "fatura",
-          ...lines.map((line) => line.description),
+          ...allLines.map((line) => line.description),
         ]
           .join(" ")
           .toLowerCase();
@@ -351,7 +383,8 @@ export function TransactionsManager({
         paidTotal: total - outstanding,
         outstanding,
         date: toISODate(cycle.dueDate),
-        lines,
+        lineCount: allLines.length,
+        lines: lines.length > 0 ? lines : allLines,
       });
     }
 
@@ -370,9 +403,17 @@ export function TransactionsManager({
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return monthTransactions.filter((tx) => {
+      // Já aparece na linha "Fatura …"; não listar de novo na corrente.
+      if (
+        tx.type === "expense" &&
+        isCreditInvoicePaymentDescription(tx.description)
+      ) {
+        return false;
+      }
       if (filter === "income" && tx.type !== "income") return false;
       if (filter === "expense" && tx.type !== "expense") return false;
       if (filter === "pending" && tx.is_paid) return false;
+      if (filter === "scheduled" && !isScheduledTransaction(tx)) return false;
       if (categoryFilter && tx.category_id !== categoryFilter) return false;
       if (methodFilter && tx.payment_method !== methodFilter) return false;
       if (!query) return true;
@@ -394,14 +435,18 @@ export function TransactionsManager({
   ]);
 
   const stats = useMemo(() => {
+    const isCashExpense = (tx: DisplayTransaction) =>
+      tx.type === "expense" &&
+      !creditAccountIds.has(tx.account_id) &&
+      !isCreditInvoicePaymentDescription(tx.description);
+
     const income = monthTransactions
       .filter((tx) => tx.type === "income")
       .reduce((sum, tx) => sum + Number(tx.amount), 0);
-    const expense = monthTransactions
-      .filter(
-        (tx) => tx.type === "expense" && !creditAccountIds.has(tx.account_id)
-      )
-      .reduce((sum, tx) => sum + Number(tx.amount), 0) +
+    const expense =
+      monthTransactions
+        .filter(isCashExpense)
+        .reduce((sum, tx) => sum + Number(tx.amount), 0) +
       invoiceRows.reduce((sum, row) => sum + row.total, 0);
     const pendingIncome = monthTransactions
       .filter((tx) => tx.type === "income" && !tx.is_paid)
@@ -409,23 +454,15 @@ export function TransactionsManager({
     const receivedIncome = monthTransactions
       .filter((tx) => tx.type === "income" && tx.is_paid)
       .reduce((sum, tx) => sum + Number(tx.amount), 0);
-    const pendingExpense = monthTransactions
-      .filter(
-        (tx) =>
-          tx.type === "expense" &&
-          !tx.is_paid &&
-          !creditAccountIds.has(tx.account_id)
-      )
-      .reduce((sum, tx) => sum + Number(tx.amount), 0) +
+    const pendingExpense =
+      monthTransactions
+        .filter((tx) => isCashExpense(tx) && !tx.is_paid)
+        .reduce((sum, tx) => sum + Number(tx.amount), 0) +
       invoiceRows.reduce((sum, row) => sum + row.outstanding, 0);
-    const paidExpense = monthTransactions
-      .filter(
-        (tx) =>
-          tx.type === "expense" &&
-          tx.is_paid &&
-          !creditAccountIds.has(tx.account_id)
-      )
-      .reduce((sum, tx) => sum + Number(tx.amount), 0) +
+    const paidExpense =
+      monthTransactions
+        .filter((tx) => isCashExpense(tx) && tx.is_paid)
+        .reduce((sum, tx) => sum + Number(tx.amount), 0) +
       invoiceRows.reduce((sum, row) => sum + row.paidTotal, 0);
 
     // Saldo no fim do mês financeiro selecionado.
@@ -645,23 +682,11 @@ export function TransactionsManager({
 
       const nextPaid = !tx.is_paid;
       const due = tx.date.slice(0, 10);
-      const result = await updateTransaction(tx.id, {
-        type: tx.type as "income" | "expense",
-        amount: Number(tx.amount),
-        account_id: tx.account_id,
-        category_id: tx.category_id,
-        date: due,
-        payment_date: nextPaid
-          ? (tx.payment_date ?? due).slice(0, 10)
-          : null,
-        description: tx.description,
-        notes: tx.notes,
-        payment_method: tx.payment_method,
-        is_paid: nextPaid,
-        recurrence: tx.is_recurring ? "fixed" : "once",
-        installment_count: null,
-        installment_current: null,
-      });
+      const result = await setTransactionPaid(
+        tx.id,
+        nextPaid,
+        nextPaid ? (tx.payment_date ?? due).slice(0, 10) : null
+      );
       if (result.error) {
         toast.error(result.error);
         return;
@@ -806,25 +831,29 @@ export function TransactionsManager({
             },
             {
               label: "Receitas",
-              value: stats.income,
+              // Só o já recebido; pendente vai na linha de baixo.
+              value: stats.receivedIncome,
               icon: ArrowUpRight,
               iconWrap:
                 "bg-emerald-100 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300",
               tone: "income" as const,
               signed: false,
+              pending: stats.pendingIncome,
             },
             {
               label: "Despesas",
-              value: stats.expense,
+              // Só o já pago; pendente vai na linha de baixo.
+              value: stats.paidExpense,
               icon: ArrowDownRight,
               iconWrap:
                 "bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300",
               tone: "expense" as const,
               signed: false,
+              pending: stats.pendingExpense,
             },
             {
               label: "Balanço mensal",
-              value: stats.balance,
+              value: stats.receivedIncome - stats.paidExpense,
               icon: PiggyBank,
               iconWrap:
                 "bg-teal-100 text-teal-700 dark:bg-teal-500/20 dark:text-teal-300",
@@ -842,8 +871,10 @@ export function TransactionsManager({
           ? "despesas"
           : next === "pending"
             ? "pendentes"
-            : null;
-    router.replace(tipo ? `/transactions?tipo=${tipo}` : "/transactions", {
+            : next === "all"
+              ? "todas"
+              : "agendadas";
+    router.replace(`/transactions?tipo=${tipo}`, {
       scroll: false,
     });
   }
@@ -851,11 +882,13 @@ export function TransactionsManager({
   const filterLabel =
     filter === "all"
       ? "Todas"
-      : filter === "income"
-        ? "Receitas"
-        : filter === "expense"
-          ? "Despesas"
-          : "Pendentes";
+      : filter === "scheduled"
+        ? "Fixas e parcelas"
+        : filter === "income"
+          ? "Receitas"
+          : filter === "expense"
+            ? "Despesas"
+            : "Pendentes";
 
   if (!monthReady) {
     return (
@@ -888,6 +921,9 @@ export function TransactionsManager({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
+                <DropdownMenuItem onSelect={() => applyFilter("scheduled")}>
+                  Fixas e parcelas
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => applyFilter("all")}>
                   Todas
                 </DropdownMenuItem>
@@ -1087,6 +1123,10 @@ export function TransactionsManager({
         >
           {metrics.map((metric) => {
             const Icon = metric.icon;
+            const pending =
+              "pending" in metric && typeof metric.pending === "number"
+                ? metric.pending
+                : 0;
             return (
               <Card key={metric.label} className="border-border/70">
                 <CardContent className="flex items-center gap-3 p-4">
@@ -1108,6 +1148,20 @@ export function TransactionsManager({
                       signed={metric.signed}
                       className="text-lg font-bold tracking-tight"
                     />
+                    {pending > 0.004 ? (
+                      <p
+                        className={cn(
+                          "truncate text-[11px]",
+                          metric.tone === "expense"
+                            ? "text-destructive"
+                            : metric.tone === "income"
+                              ? "text-success"
+                              : "text-amber-600 dark:text-amber-300"
+                        )}
+                      >
+                        {formatCurrency(pending)} pendente
+                      </p>
+                    ) : null}
                   </div>
                 </CardContent>
               </Card>
@@ -1362,6 +1416,7 @@ function DateGroup({
     account: AccountWithCredit;
     total: number;
     outstanding: number;
+    lineCount?: number;
     lines: InvoiceExpense[];
   }[];
   transactions: DisplayTransaction[];
@@ -1464,7 +1519,7 @@ function DateGroup({
                 </td>
                 <td className="px-2 py-3 text-center">
                   <span className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium">
-                    {invoice.lines.length}
+                    {invoice.lineCount ?? invoice.lines.length}
                   </span>
                 </td>
                 <td className="whitespace-nowrap px-2 py-3 text-right">
@@ -1624,9 +1679,14 @@ function DateGroup({
                           <span className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium">
                             {installmentCurrent}/{installmentCount}
                           </span>
-                        ) : source?.is_recurring ||
-                          source?.is_projected ||
-                          line.isRecurring ? (
+                        ) : source?.is_projected ? (
+                          <span
+                            className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-1 text-xs font-medium text-amber-800 dark:text-amber-200"
+                            title="Ocorrência prevista da série fixa — confirme no extrato ou marque como paga"
+                          >
+                            Prevista
+                          </span>
+                        ) : source?.is_recurring || line.isRecurring ? (
                           <span
                             className="inline-flex items-center rounded-full bg-sky-500/15 px-2 py-1 text-xs font-medium text-sky-700 dark:text-sky-300"
                             title="Despesa fixa"
@@ -1808,7 +1868,14 @@ function DateGroup({
                 <span className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium">
                   {tx.installment_current}/{tx.installment_count}
                 </span>
-              ) : tx.is_recurring || tx.is_projected ? (
+              ) : tx.is_projected ? (
+                <span
+                  className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-1 text-xs font-medium text-amber-800 dark:text-amber-200"
+                  title="Ocorrência prevista da série fixa. Ao importar o extrato (ou marcar como paga), ela é confirmada — não é um lançamento duplicado."
+                >
+                  Prevista
+                </span>
+              ) : tx.is_recurring ? (
                 <span
                   className="inline-flex items-center rounded-full bg-secondary px-2 py-1 text-xs font-medium"
                   title={positive ? "Receita fixa" : "Despesa fixa"}

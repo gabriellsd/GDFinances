@@ -7,23 +7,28 @@ import {
   type TransactionInput,
 } from "@/lib/validations/finance";
 import {
+  notesForImportPlanItem,
+  planBankStatementImport,
+} from "@/lib/bank-statement-import";
+import {
   expandRecurringForMonth,
   recurringSeriesKey,
-  recurringTitlesLooselyMatch,
   withProjectedRecurringForCycle,
   type RecurringExpandableTransaction,
 } from "@/lib/recurring-transactions";
 import { getDefaultPaymentMethod } from "@/lib/constants";
 import {
   expandInvoiceInstallments,
+  isCreditInvoicePaymentDescription,
   isPreviousImportedInstallment,
   PREVIOUS_INSTALLMENT_NOTE,
 } from "@/lib/invoice-import";
+import { planCreditInvoiceImport } from "@/lib/credit-invoice-import";
 import {
-  applyDefaultDueDay,
   cycleForDueMonth,
   lastDayOfMonth,
   listInvoiceExpenses,
+  toISODate,
 } from "@/lib/credit-invoice";
 import {
   asOfDateForFinanceMonth,
@@ -33,7 +38,6 @@ import {
   extractCounterpartyBankDetails,
   formatBankImportNotes,
   inferPaymentMethodFromDescription,
-  isPaymentActionLabel,
   shortenTransactionDescription,
   stripInstallmentSuffix,
 } from "@/lib/transaction-description";
@@ -470,48 +474,110 @@ export async function createTransaction(
   }
 }
 
-export async function importCreditCardInvoice(input: {
+async function loadCreditInvoiceImportContext(accountId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(accountId)) {
+    return { error: "Cartão inválido" as const };
+  }
+
+  const { supabase, user } = await requireUser();
+  const { data: account, error: accountError } = await supabase
+    .from("accounts")
+    .select("id, type")
+    .eq("id", accountId)
+    .eq("user_id", user.id)
+    .single();
+
+  if (accountError || !account || account.type !== "credit") {
+    return { error: "Cartão não encontrado" as const };
+  }
+
+  const { data: existing, error: existingError } = await supabase
+    .from("transactions")
+    .select(
+      "id, date, description, amount, is_paid, installment_count, installment_current"
+    )
+    .eq("user_id", user.id)
+    .eq("account_id", account.id)
+    .eq("type", "expense");
+
+  if (existingError) return { error: existingError.message };
+
+  return {
+    supabase,
+    user,
+    account,
+    existing: existing ?? [],
+  };
+}
+
+export async function previewCreditCardInvoice(input: {
   accountId: string;
   lines: { date: string; description: string; amount: number }[];
-}): Promise<ActionResult<{ inserted: number; skipped: number }>> {
+}): Promise<
+  ActionResult<{
+    items: Array<{
+      status: "skip" | "skip_covered" | "insert";
+      description: string;
+      amount: number;
+      date: string;
+      slot: "previous" | "current" | "future";
+    }>;
+    stats: { total: number; skip: number; confirm: number; insert: number };
+  }>
+> {
   try {
-    if (!/^[0-9a-f-]{36}$/i.test(input.accountId)) {
-      return { error: "Cartão inválido" };
-    }
-
     const lines = expandInvoiceInstallments(sanitizeInvoiceLines(input.lines));
     if (lines.length === 0) {
       return { error: "Nenhum lançamento para importar" };
     }
 
-    const { supabase, user } = await requireUser();
-    const { data: account, error: accountError } = await supabase
-      .from("accounts")
-      .select("id, type")
-      .eq("id", input.accountId)
-      .eq("user_id", user.id)
-      .single();
+    const ctx = await loadCreditInvoiceImportContext(input.accountId);
+    if ("error" in ctx) return { error: ctx.error };
 
-    if (accountError || !account || account.type !== "credit") {
-      return { error: "Cartão não encontrado" };
+    const plan = planCreditInvoiceImport({
+      existing: ctx.existing,
+      lines,
+    });
+
+    return {
+      success: true,
+      data: {
+        stats: plan.stats,
+        items: plan.items.map((item) => ({
+          status: item.status,
+          description: item.line.description,
+          amount: item.line.amount,
+          date: item.line.date,
+          slot: item.line.slot,
+        })),
+      },
+    };
+  } catch (error) {
+    return {
+      error:
+        error instanceof Error
+          ? error.message
+          : "Erro ao analisar a fatura",
+    };
+  }
+}
+
+export async function importCreditCardInvoice(input: {
+  accountId: string;
+  lines: { date: string; description: string; amount: number }[];
+}): Promise<ActionResult<{ inserted: number; skipped: number }>> {
+  try {
+    const lines = expandInvoiceInstallments(sanitizeInvoiceLines(input.lines));
+    if (lines.length === 0) {
+      return { error: "Nenhum lançamento para importar" };
     }
 
-    const { data: existing, error: existingError } = await supabase
-      .from("transactions")
-      .select("date, description, amount")
-      .eq("user_id", user.id)
-      .eq("account_id", account.id)
-      .eq("type", "expense");
+    const ctx = await loadCreditInvoiceImportContext(input.accountId);
+    if ("error" in ctx) return { error: ctx.error };
+    const { supabase, user, account, existing } = ctx;
 
-    if (existingError) return { error: existingError.message };
-
-    const existingKeys = new Set(
-      (existing ?? []).map((row) => invoiceLineKey(row.date, row.description, Number(row.amount)))
-    );
-
-    const fresh = lines.filter(
-      (line) => !existingKeys.has(invoiceLineKey(line.date, line.description, line.amount))
-    );
+    const plan = planCreditInvoiceImport({ existing, lines });
+    const fresh = plan.items.filter((item) => item.status === "insert");
 
     const { categories, history } = await loadAutoCategorizeContext(
       supabase,
@@ -527,10 +593,13 @@ export async function importCreditCardInvoice(input: {
         account.id
       );
       await revalidateFinancePaths();
-      return { success: true, data: { inserted: 0, skipped: lines.length } };
+      return {
+        success: true,
+        data: { inserted: 0, skipped: plan.stats.skip },
+      };
     }
 
-    const rows = fresh.map((line) => {
+    const rows = fresh.map(({ line }) => {
       const isPaid = line.slot === "previous";
       return {
         user_id: user.id,
@@ -571,12 +640,130 @@ export async function importCreditCardInvoice(input: {
     await revalidateFinancePaths();
     return {
       success: true,
-      data: { inserted: fresh.length, skipped: lines.length - fresh.length },
+      data: {
+        inserted: fresh.length,
+        skipped: plan.stats.skip,
+      },
     };
   } catch (error) {
     return {
       error:
         error instanceof Error ? error.message : "Erro ao importar a fatura",
+    };
+  }
+}
+
+async function loadStatementImportContext(accountId: string) {
+  if (!/^[0-9a-f-]{36}$/i.test(accountId)) {
+    return { error: "Conta inválida" as const };
+  }
+
+  const { supabase, user } = await requireUser();
+  const { data: account, error: accountError } = await supabase
+    .from("accounts")
+    .select("id, type, default_due_day")
+    .eq("id", accountId)
+    .eq("user_id", user.id)
+    .single();
+
+  if (accountError || !account || account.type === "credit") {
+    return { error: "Conta não encontrada" as const };
+  }
+
+  const { data: existing, error: existingError } = await supabase
+    .from("transactions")
+    .select(
+      "id, date, payment_date, description, amount, type, is_recurring, is_paid, category_id, installment_count, installment_current"
+    )
+    .eq("user_id", user.id)
+    .eq("account_id", account.id)
+    .in("type", ["income", "expense"]);
+
+  if (existingError) return { error: existingError.message };
+
+  return {
+    supabase,
+    user,
+    account,
+    existing: existing ?? [],
+    defaultDueDay:
+      account.default_due_day != null ? Number(account.default_due_day) : null,
+  };
+}
+
+export async function previewBankStatementImport(input: {
+  accountId: string;
+  lines: {
+    date: string;
+    description: string;
+    amount: number;
+    type: "income" | "expense";
+    paymentMethod?: PaymentMethod | null;
+    notes?: string | null;
+  }[];
+}): Promise<
+  ActionResult<{
+    items: Array<{
+      status:
+        | "skip"
+        | "confirm_unpaid"
+        | "confirm_series"
+        | "skip_covered"
+        | "pay_invoice"
+        | "insert";
+      description: string;
+      amount: number;
+      type: "income" | "expense";
+      date: string;
+      matchedAs: string | null;
+      previousAmount: number | null;
+    }>;
+    stats: { total: number; skip: number; confirm: number; insert: number };
+  }>
+> {
+  try {
+    const lines = sanitizeBankStatementLines(input.lines);
+    if (lines.length === 0) {
+      return { error: "Nenhum lançamento para importar" };
+    }
+
+    const ctx = await loadStatementImportContext(input.accountId);
+    if ("error" in ctx) return { error: ctx.error };
+
+    const plan = planBankStatementImport({
+      accountId: ctx.account.id,
+      defaultDueDay: ctx.defaultDueDay,
+      existing: ctx.existing,
+      lines,
+    });
+
+    return {
+      success: true,
+      data: {
+        stats: plan.stats,
+        items: plan.items.map((item) => ({
+          status: item.status,
+          description: item.line.description,
+          amount: item.line.amount,
+          type: item.line.type,
+          date: item.line.date,
+          matchedAs:
+            item.status === "confirm_unpaid" || item.status === "confirm_series"
+              ? item.keepDescription
+              : item.status === "pay_invoice"
+                ? "Quita a fatura do cartão"
+                : null,
+          previousAmount:
+            item.status === "confirm_unpaid" ? item.previousAmount : null,
+        })),
+      },
+    };
+  } catch (error) {
+    return {
+      error:
+        error instanceof Error
+          ? error.message
+          : "Erro ao analisar o extrato",
     };
   }
 }
@@ -591,179 +778,30 @@ export async function importBankStatement(input: {
     paymentMethod?: PaymentMethod | null;
     notes?: string | null;
   }[];
-}): Promise<ActionResult<{ inserted: number; skipped: number }>> {
+}): Promise<
+  ActionResult<{
+    inserted: number;
+    confirmed: number;
+    skipped: number;
+    invoicesPaid?: number;
+  }>
+> {
   try {
-    if (!/^[0-9a-f-]{36}$/i.test(input.accountId)) {
-      return { error: "Conta inválida" };
-    }
-
     const lines = sanitizeBankStatementLines(input.lines);
     if (lines.length === 0) {
       return { error: "Nenhum lançamento para importar" };
     }
 
-    const { supabase, user } = await requireUser();
-    const { data: account, error: accountError } = await supabase
-      .from("accounts")
-      .select("id, type, default_due_day")
-      .eq("id", input.accountId)
-      .eq("user_id", user.id)
-      .single();
+    const ctx = await loadStatementImportContext(input.accountId);
+    if ("error" in ctx) return { error: ctx.error };
 
-    if (accountError || !account || account.type === "credit") {
-      return { error: "Conta não encontrada" };
-    }
-
-    const defaultDueDay =
-      account.default_due_day != null
-        ? Number(account.default_due_day)
-        : null;
-
-    const { data: existing, error: existingError } = await supabase
-      .from("transactions")
-      .select(
-        "id, date, payment_date, description, amount, type, is_recurring, is_paid, category_id, installment_count, installment_current"
-      )
-      .eq("user_id", user.id)
-      .eq("account_id", account.id)
-      .in("type", ["income", "expense"]);
-
-    if (existingError) return { error: existingError.message };
-
-    const existingRows = existing ?? [];
-
-    function isInstallmentRow(row: {
-      installment_count?: number | null;
-    }) {
-      return Number(row.installment_count ?? 0) >= 2;
-    }
-
-    // Dedup: data do OFX (pagamento) ou vencimento já gravado.
-    const existingKeys = new Set<string>();
-    for (const row of existingRows) {
-      const amount = Number(row.amount);
-      const descriptions = [
-        row.description,
-        stripInstallmentSuffix(row.description),
-      ].filter((value, index, all) => value && all.indexOf(value) === index);
-      for (const description of descriptions) {
-        existingKeys.add(
-          `${row.type}|${invoiceLineKey(String(row.date), description, amount)}`
-        );
-        const paidOn = row.payment_date
-          ? String(row.payment_date).slice(0, 10)
-          : null;
-        if (paidOn) {
-          existingKeys.add(
-            `${row.type}|${invoiceLineKey(paidOn, description, amount)}`
-          );
-        }
-      }
-    }
-
-    const fresh = lines.filter(
-      (line) =>
-        !existingKeys.has(
-          `${line.type}|${invoiceLineKey(line.date, line.description, line.amount)}`
-        )
-    );
-
-    // Fixas e parceladas: pendente do mês é atualizada (paga); 2º no mês (ex.: 13º) é avulso.
-    const recurringBySeries = new Map<
-      string,
-      { category_id: string | null; description: string | null }
-    >();
-    const seriesCoveredMonths = new Map<string, Set<string>>();
-    type UnpaidScheduled = {
-      id: string;
-      type: string;
-      description: string | null;
-      amount: number;
-      category_id: string | null;
-      seriesKey: string;
-      month: string;
-      kind: "fixed" | "installment";
-    };
-    const unpaidScheduled: UnpaidScheduled[] = [];
-    const consumedUnpaidIds = new Set<string>();
-    /** Fixas/parcelas já pagas no mês — evita recriar como "Transferência enviada". */
-    type PaidCover = {
-      id: string;
-      type: string;
-      month: string;
-      amount: number;
-    };
-    const paidScheduledCovers: PaidCover[] = [];
-    const consumedPaidCoverIds = new Set<string>();
-
-    for (const row of existingRows) {
-      const key = recurringSeriesKey({
-        type: row.type,
-        account_id: account.id,
-        description: row.description,
-      });
-      if (key.endsWith("|")) continue;
-      const month = String(row.date).slice(0, 7);
-      const installment = isInstallmentRow(row);
-      const scheduled = Boolean(row.is_recurring) || installment;
-      if (row.is_paid) {
-        if (!seriesCoveredMonths.has(key)) {
-          seriesCoveredMonths.set(key, new Set());
-        }
-        seriesCoveredMonths.get(key)!.add(month);
-        if (scheduled) {
-          paidScheduledCovers.push({
-            id: row.id as string,
-            type: row.type as string,
-            month,
-            amount: Number(row.amount),
-          });
-        }
-      }
-      if (row.is_recurring) {
-        recurringBySeries.set(key, {
-          category_id: row.category_id as string | null,
-          description: row.description as string | null,
-        });
-      }
-      if (scheduled && !row.is_paid) {
-        unpaidScheduled.push({
-          id: row.id as string,
-          type: row.type as string,
-          description: row.description as string | null,
-          amount: Number(row.amount),
-          category_id: row.category_id as string | null,
-          seriesKey: key,
-          month,
-          kind: installment ? "installment" : "fixed",
-        });
-      }
-    }
-
-    function findRecurringSeries(description: string, exactKey: string) {
-      const exact = recurringBySeries.get(exactKey);
-      if (exact) return { key: exactKey, ...exact };
-      for (const [key, meta] of recurringBySeries) {
-        if (recurringTitlesLooselyMatch(meta.description, description)) {
-          return { key, ...meta };
-        }
-      }
-      return null;
-    }
-
-    function markSeriesCovered(seriesKey: string, month: string) {
-      if (!seriesCoveredMonths.has(seriesKey)) {
-        seriesCoveredMonths.set(seriesKey, new Set());
-      }
-      seriesCoveredMonths.get(seriesKey)!.add(month);
-    }
-
-    function amountRelDiff(a: number, b: number) {
-      return Math.abs(a - b) / Math.max(a, b, 0.01);
-    }
-
-    // Variação aceita ao casar fixa/parcela (ex.: 300→298 ok; 300→200 não).
-    const MAX_SCHEDULED_AMOUNT_REL = 0.25;
+    const { supabase, user, account, existing, defaultDueDay } = ctx;
+    const plan = planBankStatementImport({
+      accountId: account.id,
+      defaultDueDay,
+      existing,
+      lines,
+    });
 
     const fallbackMethod = getDefaultPaymentMethod(
       account.type as
@@ -780,135 +818,36 @@ export async function importBankStatement(input: {
       user.id
     );
 
-    if (fresh.length === 0) {
-      await backfillUncategorized(
-        supabase,
-        user.id,
-        categories,
-        history,
-        account.id
-      );
-      await revalidateFinancePaths();
-      return { success: true, data: { inserted: 0, skipped: lines.length } };
-    }
-
-    type FreshLine = (typeof fresh)[number];
-    type EnrichedLine = {
-      index: number;
-      line: FreshLine;
-      seriesKey: string;
-      series: ReturnType<typeof findRecurringSeries>;
-      dueDate: string;
-      dueMonth: string;
-    };
-
-    const enriched: EnrichedLine[] = fresh.map((line, index) => {
-      const seriesKey = recurringSeriesKey({
-        type: line.type,
-        account_id: account.id,
-        description: line.description,
-      });
-      const dueDate = applyDefaultDueDay(line.date, defaultDueDay);
-      return {
-        index,
-        line,
-        seriesKey,
-        series: findRecurringSeries(line.description, seriesKey),
-        dueDate,
-        dueMonth: dueDate.slice(0, 7),
-      };
-    });
-
-    // Casa em lote pela proximidade de valor — evita o 1º PIX avulso "comer" a fixa.
-    type MatchPair = {
-      lineIndex: number;
-      unpaidId: string;
-      rel: number;
-      priority: number; // 0 = série/nome, 1 = rótulo genérico
-    };
-    const pairs: MatchPair[] = [];
-
-    for (const item of enriched) {
-      const generic = isPaymentActionLabel(item.line.description);
-      for (const unpaid of unpaidScheduled) {
-        if (unpaid.type !== item.line.type) continue;
-        if (unpaid.month !== item.dueMonth) continue;
-
-        const seriesHit =
-          item.seriesKey === unpaid.seriesKey ||
-          item.series?.key === unpaid.seriesKey ||
-          recurringTitlesLooselyMatch(unpaid.description, item.line.description);
-
-        if (!seriesHit && !generic) continue;
-
-        pairs.push({
-          lineIndex: item.index,
-          unpaidId: unpaid.id,
-          rel: amountRelDiff(unpaid.amount, item.line.amount),
-          priority: seriesHit ? 0 : 1,
-        });
-      }
-    }
-
-    pairs.sort((a, b) => {
-      if (a.priority !== b.priority) return a.priority - b.priority;
-      if (a.rel !== b.rel) return a.rel - b.rel;
-      return a.lineIndex - b.lineIndex;
-    });
-
-    const lineToUnpaid = new Map<number, UnpaidScheduled>();
-    const unpaidById = new Map(unpaidScheduled.map((row) => [row.id, row]));
-
-    for (const pair of pairs) {
-      if (pair.rel > MAX_SCHEDULED_AMOUNT_REL) continue;
-      if (lineToUnpaid.has(pair.lineIndex)) continue;
-      if (consumedUnpaidIds.has(pair.unpaidId)) continue;
-      const unpaid = unpaidById.get(pair.unpaidId);
-      if (!unpaid) continue;
-      consumedUnpaidIds.add(pair.unpaidId);
-      lineToUnpaid.set(pair.lineIndex, unpaid);
-    }
-
     const rows: Record<string, unknown>[] = [];
-    let updated = 0;
+    let confirmed = 0;
+    let invoicesPaid = 0;
 
-    for (const item of enriched) {
-      const { line, seriesKey, dueDate, dueMonth } = item;
-      let series = item.series;
-      const notes = line.notes || "Importado do extrato";
+    for (const item of plan.items) {
+      if (item.status === "skip" || item.status === "skip_covered") continue;
+
+      const line = item.line;
       const paymentMethod = line.paymentMethod ?? fallbackMethod;
-      const unpaidMatch = lineToUnpaid.get(item.index) ?? null;
 
-      if (unpaidMatch && !series && unpaidMatch.kind === "fixed") {
-        series = {
-          key: unpaidMatch.seriesKey,
-          ...(recurringBySeries.get(unpaidMatch.seriesKey) ?? {
-            category_id: unpaidMatch.category_id,
-            description: unpaidMatch.description,
-          }),
-        };
+      if (item.status === "pay_invoice") {
+        const paid = await applyInvoicePaymentFromStatement(
+          supabase,
+          user.id,
+          account.id,
+          line.date,
+          line.amount
+        );
+        if (paid.error) return { error: paid.error };
+        if (paid.data?.count) {
+          invoicesPaid += 1;
+          confirmed += 1;
+        }
+        continue;
       }
 
-      const categoryId =
-        resolveCategoryId(
-          line.categorizeFrom || line.description,
-          line.type,
-          categories,
-          history
-        ) ??
-        unpaidMatch?.category_id ??
-        series?.category_id ??
-        null;
+      const notes = notesForImportPlanItem(item);
 
-      if (unpaidMatch) {
-        markSeriesCovered(unpaidMatch.seriesKey, dueMonth);
-        paidScheduledCovers.push({
-          id: unpaidMatch.id,
-          type: unpaidMatch.type,
-          month: dueMonth,
-          amount: line.amount,
-        });
-
+      if (item.status === "confirm_unpaid") {
+        // Não mexe em categoria/descrição: só confirma pagamento do que já existe.
         const { error: updateError } = await supabase
           .from("transactions")
           .update({
@@ -917,16 +856,14 @@ export async function importBankStatement(input: {
             is_paid: true,
             notes,
             payment_method: paymentMethod,
-            category_id: categoryId ?? unpaidMatch.category_id,
-            // Mantém descrição/vencimento da fixa ou parcela; só confirma o pagamento.
             updated_at: new Date().toISOString(),
           })
-          .eq("id", unpaidMatch.id)
+          .eq("id", item.unpaidId)
           .eq("user_id", user.id);
 
         if (updateError) return { error: updateError.message };
 
-        if (unpaidMatch.kind === "installment") {
+        if (item.kind === "installment") {
           await supabase
             .from("transaction_installments")
             .update({
@@ -934,43 +871,52 @@ export async function importBankStatement(input: {
               paid_at: new Date().toISOString(),
               amount: line.amount,
             })
-            .eq("transaction_id", unpaidMatch.id)
+            .eq("transaction_id", item.unpaidId)
             .eq("user_id", user.id);
         }
 
-        updated += 1;
+        confirmed += 1;
         continue;
       }
 
-      // Boleto genérico no OFX: se a fixa/parcela do mês já foi paga (mesmo valor), não duplica.
-      if (isPaymentActionLabel(line.description)) {
-        let bestCover: PaidCover | null = null;
-        let bestRel = Number.POSITIVE_INFINITY;
-        for (const cover of paidScheduledCovers) {
-          if (consumedPaidCoverIds.has(cover.id)) continue;
-          if (cover.type !== line.type || cover.month !== dueMonth) continue;
-          const rel = amountRelDiff(cover.amount, line.amount);
-          // Depois de paga, o valor da fixa já é o do OFX — exige quase igualdade.
-          if (rel > 0.02) continue;
-          if (rel < bestRel) {
-            bestRel = rel;
-            bestCover = cover;
-          }
-        }
-        if (bestCover) {
-          consumedPaidCoverIds.add(bestCover.id);
-          updated += 1; // tratado como já coberto
-          continue;
-        }
+      if (item.status === "confirm_series") {
+        // Nova ocorrência da série: herda categoria da série; auto-categoriza só se não houver.
+        rows.push({
+          user_id: user.id,
+          type: line.type,
+          amount: line.amount,
+          account_id: account.id,
+          category_id:
+            item.categoryId ??
+            resolveCategoryId(
+              line.categorizeFrom || line.description,
+              line.type,
+              categories,
+              history
+            ) ??
+            null,
+          date: item.dueDate,
+          payment_date: line.date,
+          description: item.keepDescription || line.description,
+          notes,
+          payment_method: paymentMethod,
+          is_paid: true,
+          is_recurring: true,
+          installment_count: null,
+          installment_current: null,
+        });
+        confirmed += 1;
+        continue;
       }
 
-      const resolvedSeriesKey = series?.key ?? seriesKey;
-      const alreadyCovered =
-        seriesCoveredMonths.get(resolvedSeriesKey)?.has(dueMonth) ?? false;
-      const asRecurring = Boolean(series) && !alreadyCovered;
-      if (asRecurring || Boolean(series)) {
-        markSeriesCovered(resolvedSeriesKey, dueMonth);
-      }
+      // insert — lançamento novo: aí sim resolve categoria
+      const categoryId =
+        resolveCategoryId(
+          line.categorizeFrom || line.description,
+          line.type,
+          categories,
+          history
+        ) ?? null;
 
       rows.push({
         user_id: user.id,
@@ -978,14 +924,13 @@ export async function importBankStatement(input: {
         amount: line.amount,
         account_id: account.id,
         category_id: categoryId,
-        // Pagamento = data do OFX; vencimento = dia padrão da conta (se houver).
-        date: dueDate,
+        date: item.dueDate,
         payment_date: line.date,
         description: line.description,
         notes,
         payment_method: paymentMethod,
         is_paid: true,
-        is_recurring: asRecurring,
+        is_recurring: false,
         installment_count: null,
         installment_current: null,
       });
@@ -1005,11 +950,15 @@ export async function importBankStatement(input: {
     );
     await syncCashBalancesFromTransactions();
     await revalidateFinancePaths();
+
+    const insertedOnly = plan.stats.insert;
     return {
       success: true,
       data: {
-        inserted: rows.length + updated,
-        skipped: lines.length - fresh.length,
+        inserted: insertedOnly,
+        confirmed,
+        skipped: plan.stats.skip,
+        invoicesPaid,
       },
     };
   } catch (error) {
@@ -1018,6 +967,162 @@ export async function importBankStatement(input: {
         error instanceof Error ? error.message : "Erro ao importar o extrato",
     };
   }
+}
+
+/**
+ * Usa o "Pagamento de fatura" do extrato para quitar despesas abertas do cartão
+ * cujo total do ciclo (já deduplicado) bate com o valor pago, e registra o débito
+ * na conta corrente.
+ */
+async function applyInvoicePaymentFromStatement(
+  supabase: Awaited<ReturnType<typeof requireUser>>["supabase"],
+  userId: string,
+  paymentAccountId: string,
+  paymentDate: string,
+  paymentAmount: number
+): Promise<ActionResult<{ count: number; amount: number }>> {
+  const { data: cards, error: cardsError } = await supabase
+    .from("accounts")
+    .select("id, credit_cards(closing_day, due_day)")
+    .eq("user_id", userId)
+    .eq("type", "credit");
+
+  if (cardsError) return { error: cardsError.message };
+  if (!cards?.length) {
+    return { success: true, data: { count: 0, amount: 0 } };
+  }
+
+  const payDate = paymentDate.slice(0, 10);
+  const pay = new Date(`${payDate}T12:00:00`);
+
+  type Candidate = {
+    creditAccountId: string;
+    ids: string[];
+    total: number;
+    rel: number;
+  };
+  let best: Candidate | null = null;
+
+  for (const card of cards) {
+    const cc = Array.isArray(card.credit_cards)
+      ? card.credit_cards[0]
+      : card.credit_cards;
+    const closingDay = Number(cc?.closing_day ?? 1);
+    const dueDay = Number(cc?.due_day ?? 10);
+
+    // Ciclos com vencimento no mês do pagamento, anterior e seguinte.
+    for (const monthDelta of [0, -1, 1]) {
+      const cycle = cycleForDueMonth(
+        closingDay,
+        dueDay,
+        pay.getFullYear(),
+        pay.getMonth() + monthDelta
+      );
+      const from = toISODate(cycle.start);
+      const to = toISODate(cycle.end);
+
+      const { data: cycleExpenses, error } = await supabase
+        .from("transactions")
+        .select(
+          "id, account_id, type, date, amount, description, notes, is_paid, is_recurring, installment_current, installment_count"
+        )
+        .eq("user_id", userId)
+        .eq("account_id", card.id)
+        .eq("type", "expense")
+        .gte("date", from)
+        .lte("date", to);
+
+      if (error) return { error: error.message };
+
+      const rows = cycleExpenses ?? [];
+      const unpaidIds = rows
+        .filter(
+          (tx) =>
+            !tx.is_paid &&
+            !isPreviousImportedInstallment(tx.notes as string | null)
+        )
+        .map((tx) => tx.id);
+      if (unpaidIds.length === 0) continue;
+
+      // Mesmo total que a UI da fatura (sem espelhos Pix no Crédito / parcelas duplicadas).
+      const outstanding = listInvoiceExpenses(rows, card.id, cycle)
+        .filter((line) => !line.isPaid)
+        .reduce((sum, line) => sum + line.amount, 0);
+      if (outstanding <= 0) continue;
+
+      const rel =
+        Math.abs(outstanding - paymentAmount) /
+        Math.max(outstanding, paymentAmount, 0.01);
+      // Aceita diferença pequena (centavos) ou até 5%.
+      if (rel > 0.05 && Math.abs(outstanding - paymentAmount) > 2) continue;
+
+      if (!best || rel < best.rel) {
+        best = {
+          creditAccountId: card.id,
+          ids: unpaidIds,
+          total: outstanding,
+          rel,
+        };
+      }
+    }
+  }
+
+  if (!best) {
+    return { success: true, data: { count: 0, amount: 0 } };
+  }
+
+  const { error: markError } = await supabase
+    .from("transactions")
+    .update({
+      is_paid: true,
+      payment_date: payDate,
+      updated_at: new Date().toISOString(),
+    })
+    .in("id", best.ids)
+    .eq("user_id", userId);
+
+  if (markError) return { error: markError.message };
+
+  // Débito na corrente: o sync ignora fatura importada; sem este lançamento o saldo não cai.
+  const { data: existingPay } = await supabase
+    .from("transactions")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("account_id", paymentAccountId)
+    .eq("type", "expense")
+    .eq("date", payDate)
+    .eq("amount", paymentAmount)
+    .ilike("description", "pagamento de fatura%")
+    .limit(1);
+
+  if (!existingPay?.length) {
+    const { error: insertError } = await supabase.from("transactions").insert({
+      user_id: userId,
+      type: "expense",
+      amount: paymentAmount,
+      account_id: paymentAccountId,
+      category_id: null,
+      date: payDate,
+      payment_date: payDate,
+      description: "Pagamento de fatura",
+      notes: "Pagamento de fatura (extrato)",
+      payment_method: "debit",
+      is_paid: true,
+      is_recurring: false,
+      installment_count: null,
+      installment_current: null,
+    });
+    if (insertError) return { error: insertError.message };
+  }
+
+  await syncCashBalancesFromTransactions({
+    creditPaymentAccountId: paymentAccountId,
+  });
+  await revalidateFinancePaths({ creditPaymentAccountId: paymentAccountId });
+  return {
+    success: true,
+    data: { count: best.ids.length, amount: best.total },
+  };
 }
 
 function sanitizeBankStatementLines(
@@ -1062,6 +1167,23 @@ function sanitizeBankStatementLines(
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 180);
+
+    if (isCreditInvoicePaymentDescription(rawDescription)) {
+      const key = `expense|${invoiceLineKey(date, "Pagamento de fatura", amount)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      clean.push({
+        date,
+        description: "Pagamento de fatura",
+        categorizeFrom: rawDescription,
+        amount,
+        type: "expense",
+        paymentMethod: line.paymentMethod ?? "debit",
+        notes: "Pagamento de fatura (extrato)",
+      });
+      continue;
+    }
+
     const description =
       shortenTransactionDescription(rawDescription, {
         keepBank: type === "income",
@@ -1176,6 +1298,100 @@ function splitAmount(total: number, count: number): number[] {
   });
 }
 
+/** Só altera pago/pendente — não mexe em fixa/parcela/avulso. */
+export async function setTransactionPaid(
+  id: string,
+  isPaid: boolean,
+  paymentDate?: string | null
+): Promise<ActionResult<Transaction>> {
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(id)) {
+      return { error: "Transação inválida" };
+    }
+
+    const { supabase, user } = await requireUser();
+    const { data: current, error: currentError } = await supabase
+      .from("transactions")
+      .select("*")
+      .eq("id", id)
+      .eq("user_id", user.id)
+      .single();
+
+    if (currentError || !current) {
+      return { error: "Transação não encontrada" };
+    }
+
+    if (current.type === "transfer") {
+      return { error: "Transferências não podem ser editadas por aqui" };
+    }
+
+    if (current.is_paid === isPaid) {
+      return { success: true, data: current as Transaction };
+    }
+
+    const due = String(current.date).slice(0, 10);
+    const nextPaymentDate = isPaid
+      ? String(
+          paymentDate ??
+            (current as { payment_date?: string | null }).payment_date ??
+            due
+        ).slice(0, 10)
+      : null;
+
+    // Ajuste de saldo da conta (mesma regra do update completo).
+    if (current.is_paid) {
+      await adjustAccountBalance(
+        supabase,
+        user.id,
+        current.account_id,
+        -signedAmount(
+          current.type as "income" | "expense",
+          Number(current.amount)
+        )
+      );
+    }
+
+    const { data, error } = await supabase
+      .from("transactions")
+      .update({
+        is_paid: isPaid,
+        payment_date: nextPaymentDate,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id)
+      .eq("user_id", user.id)
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      return { error: error?.message ?? "Erro ao atualizar pagamento" };
+    }
+
+    if (isPaid) {
+      await adjustAccountBalance(
+        supabase,
+        user.id,
+        current.account_id,
+        signedAmount(
+          current.type as "income" | "expense",
+          Number(current.amount)
+        )
+      );
+    }
+
+    await syncCashBalancesFromTransactions();
+    await revalidateFinancePaths();
+    return { success: true, data: data as Transaction };
+  } catch (error) {
+    return {
+      error:
+        error instanceof Error
+          ? error.message
+          : "Erro ao atualizar pagamento",
+    };
+  }
+}
+
 export async function updateTransaction(
   id: string,
   input: TransactionInput
@@ -1233,6 +1449,9 @@ export async function updateTransaction(
         payment_method: values.payment_method || null,
         is_paid: values.is_paid,
         is_recurring: values.recurrence === "fixed",
+        // Preserva parcela se o form não estiver convertendo a série.
+        installment_count: current.installment_count ?? null,
+        installment_current: current.installment_current ?? null,
       }
     );
 
@@ -1690,59 +1909,12 @@ export async function updateTransactionWithScope(
       stripInstallmentLabel(values.description ?? "") ||
       stripInstallmentLabel(current.description);
 
+    // Natureza (Fixa/Avulso) só muda se o usuário alterou o campo Natureza.
+    // Pago/pendente, valor, etc. não podem trocar Fixa ↔ Avulso sozinhos.
     const wantFixed = values.recurrence === "fixed";
-    // "Somente esta" numa série já fixa desanexa a ocorrência.
-    // Converter avulsa → fixa (mesmo com scope current) precisa gravar is_recurring.
-    const keepRecurring =
-      scope === "current" ? false : isFixedSeries || wantFixed;
-
-    // Se "somente esta" numa série fixa e era o template, preserva a série.
-    if (scope === "current" && isFixedSeries) {
-      const fingerprint = seriesFingerprint(current);
-      const others = series.filter((tx) => tx.id !== current.id);
-      const earliest = [...series].sort((a, b) =>
-        String(a.date).localeCompare(String(b.date))
-      )[0];
-      const editingTemplate = earliest?.id === current.id;
-      const fingerprintChanged =
-        seriesFingerprint({
-          type: values.type,
-          account_id: values.account_id,
-          category_id: values.category_id || null,
-          amount: values.amount,
-          description: values.description?.trim() || null,
-        }) !== fingerprint;
-
-      if (editingTemplate && fingerprintChanged && others.length === 0) {
-        const base = new Date(`${String(current.date).slice(0, 10)}T12:00:00`);
-        base.setMonth(base.getMonth() + 1);
-        const day = Number(String(current.date).slice(8, 10)) || 1;
-        const lastDay = new Date(
-          base.getFullYear(),
-          base.getMonth() + 1,
-          0
-        ).getDate();
-        const stubDay = Math.min(day, lastDay);
-        const stubDate = `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, "0")}-${String(stubDay).padStart(2, "0")}`;
-
-        await supabase.from("transactions").insert({
-          user_id: user.id,
-          type: current.type,
-          amount: current.amount,
-          account_id: current.account_id,
-          category_id: current.category_id,
-          date: stubDate,
-          payment_date: null,
-          description: current.description,
-          notes: current.notes,
-          payment_method: current.payment_method,
-          is_paid: false,
-          is_recurring: true,
-          installment_count: null,
-          installment_current: null,
-        });
-      }
-    }
+    const natureUnchanged =
+      wantFixed === isFixedSeries ||
+      (isInstallmentSeries && values.recurrence === "installment");
 
     const results = await Promise.all(
       targets.map(async (member) => {
@@ -1768,6 +1940,12 @@ export async function updateTransactionWithScope(
           ? values.payment_date
           : (member as { payment_date?: string | null }).payment_date;
 
+        const memberRecurring = isPrimary
+          ? wantFixed
+          : natureUnchanged
+            ? Boolean(member.is_recurring)
+            : wantFixed;
+
         return applySingleTransactionUpdate(supabase, user.id, member, {
           type: values.type,
           amount:
@@ -1787,9 +1965,7 @@ export async function updateTransactionWithScope(
           notes: values.notes || null,
           payment_method: values.payment_method || null,
           is_paid: memberPaid,
-          is_recurring: isPrimary
-            ? wantFixed && !(scope === "current" && isFixedSeries)
-            : keepRecurring || Boolean(member.is_recurring),
+          is_recurring: memberRecurring,
           installment_count: member.installment_count,
           installment_current: member.installment_current,
         });

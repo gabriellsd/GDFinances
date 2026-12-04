@@ -14,6 +14,8 @@ export type InvoiceExpense = {
   amount: number;
   isPaid: boolean;
   isRecurring?: boolean;
+  installmentCurrent?: number | null;
+  installmentCount?: number | null;
 };
 
 type InvoiceSource = {
@@ -193,7 +195,10 @@ export function listInvoiceExpenses(
     deduped.push(...kept);
   }
 
-  return deduped
+  // Nubank lista "Pix no Crédito - X" e "X" no mesmo ciclo; a fatura cobra só um.
+  const withoutPixMirrors = dedupePixCreditMirrors(deduped);
+
+  return withoutPixMirrors
     .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
     .map((tx) => {
       const category = Array.isArray(tx.categories)
@@ -207,12 +212,56 @@ export function listInvoiceExpenses(
         amount: Number(tx.amount),
         isPaid: tx.is_paid,
         isRecurring: Boolean(tx.is_recurring || tx.is_projected),
+        installmentCurrent: tx.installment_current ?? null,
+        installmentCount: tx.installment_count ?? null,
       };
     });
 }
 
+const PIX_CREDIT_PREFIX = /^pix no cr[eé]dito\s*-\s*/i;
+
+export function stripPixCreditPrefix(description: string) {
+  return description.replace(PIX_CREDIT_PREFIX, "").trim();
+}
+
+export function isPixCreditDescription(description: string) {
+  return PIX_CREDIT_PREFIX.test(description.trim());
+}
+
+/** Chave estável p/ espelho Pix no Crédito (data + valor + nome sem prefixo). */
+export function pixCreditMirrorKey(
+  date: string,
+  description: string,
+  amount: number
+) {
+  const core = stripPixCreditPrefix(description).toLowerCase();
+  return `${date.slice(0, 10)}|${amount.toFixed(2)}|${core}`;
+}
+
+/** Remove espelho "Pix no Crédito - X" quando "X" já está na fatura. */
+function dedupePixCreditMirrors(items: InvoiceSource[]): InvoiceSource[] {
+  const byMirrorKey = new Map<string, InvoiceSource>();
+
+  for (const tx of items) {
+    const raw = (tx.description ?? "").trim();
+    const core = stripPixCreditPrefix(raw).toLowerCase();
+    const key = `${tx.date.slice(0, 10)}|${Number(tx.amount).toFixed(2)}|${core}`;
+    const existing = byMirrorKey.get(key);
+    if (!existing) {
+      byMirrorKey.set(key, tx);
+      continue;
+    }
+    const existingIsPix = isPixCreditDescription(existing.description ?? "");
+    const txIsPix = isPixCreditDescription(raw);
+    // Prefere o lançamento sem o prefixo Pix no Crédito.
+    if (existingIsPix && !txIsPix) byMirrorKey.set(key, tx);
+  }
+
+  return [...byMirrorKey.values()];
+}
+
 function invoiceLineGroupKey(tx: InvoiceSource) {
-  const description = (tx.description ?? "").trim();
+  const description = stripPixCreditPrefix((tx.description ?? "").trim());
   const parcel =
     /parcela\s+(\d+)\s*\/\s*(\d+)/i.exec(description) ??
     /(?:^|[\s\-])(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/.exec(description);
@@ -243,6 +292,8 @@ function scoreInvoiceLine(tx: InvoiceSource, cycleStart: string) {
   if (tx.installment_current != null) score += 4;
   if (tx.installment_count != null) score += 2;
   if (tx.date.slice(0, 10) !== cycleStart) score += 3;
+  // Prefere a linha “normal” em vez do espelho Pix no Crédito.
+  if (!isPixCreditDescription(tx.description ?? "")) score += 5;
   return score;
 }
 
