@@ -408,6 +408,15 @@ export function TransactionCreateDialog({
     return [...freeFromPalette];
   }, [usedCategoryColors, newCategoryColor]);
 
+  const activeInstallmentCount =
+    form.recurrence === "installment"
+      ? Math.max(2, Number(form.installment_count) || 2)
+      : creditInstallmentCount;
+  const currentInstallment = Math.min(
+    Math.max(1, Number(form.installment_current) || 1),
+    Math.max(1, activeInstallmentCount)
+  );
+
   const installmentPreview = useMemo(() => {
     if (!willSplitInstallments) return null;
     const count =
@@ -427,6 +436,37 @@ export function TransactionCreateDialog({
     form.amount,
     creditInstallmentCount,
   ]);
+
+  const installmentCurrentField =
+    activeInstallmentCount >= 2 ? (
+      <div className="space-y-2">
+        <Label>Parcela atual</Label>
+        <Select
+          value={String(currentInstallment)}
+          onChange={(e) =>
+            setForm((current) => ({
+              ...current,
+              installment_current: Number(e.target.value),
+            }))
+          }
+        >
+          {Array.from({ length: activeInstallmentCount }, (_, i) => i + 1).map(
+            (n) => (
+              <option key={n} value={n}>
+                {n}/{activeInstallmentCount}
+              </option>
+            )
+          )}
+        </Select>
+        {currentInstallment > 1 ? (
+          <p className="text-xs text-muted-foreground">
+            A data informada é a da parcela {currentInstallment}. Serão criadas
+            as parcelas {currentInstallment} a {activeInstallmentCount} (
+            {activeInstallmentCount - currentInstallment + 1} lançamentos).
+          </p>
+        ) : null}
+      </div>
+    ) : null;
 
   const canSave = form.amount > 0 && Boolean(form.account_id) && !pending;
 
@@ -588,7 +628,7 @@ export function TransactionCreateDialog({
                 2,
                 Number(form.installment_count) || 2
               ),
-              installment_current: 1,
+              installment_current: currentInstallment,
             }
           );
 
@@ -674,7 +714,7 @@ export function TransactionCreateDialog({
         payment_method: form.payment_method || null,
         recurrence: shouldSplit ? "installment" : form.recurrence,
         installment_count: installmentCount,
-        installment_current: shouldSplit ? 1 : null,
+        installment_current: shouldSplit ? currentInstallment : null,
       });
 
       if (result.error) {
@@ -682,8 +722,11 @@ export function TransactionCreateDialog({
         return;
       }
 
-      if (shouldSplit) {
-        toast.success(`${installmentCount} parcelas criadas`);
+      if (shouldSplit && installmentCount) {
+        const created = installmentCount - currentInstallment + 1;
+        toast.success(
+          created === 1 ? "1 parcela criada" : `${created} parcelas criadas`
+        );
       } else {
         toast.success(
           type === "income" ? "Receita registrada" : "Despesa registrada"
@@ -1408,6 +1451,11 @@ export function TransactionCreateDialog({
                   </div>
                 ) : null}
 
+                {form.recurrence === "installment" &&
+                !(isEditing && Number(transaction?.installment_count) >= 2)
+                  ? installmentCurrentField
+                  : null}
+
                 {!isEditing &&
                 isCreditFlow &&
                 form.recurrence !== "installment" ? (
@@ -1438,6 +1486,12 @@ export function TransactionCreateDialog({
                     ) : null}
                   </div>
                 ) : null}
+
+                {!isEditing &&
+                isCreditFlow &&
+                form.recurrence !== "installment"
+                  ? installmentCurrentField
+                  : null}
 
                 <div className="space-y-2">
                   <Label>Observação</Label>

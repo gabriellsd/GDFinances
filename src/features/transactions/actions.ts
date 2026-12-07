@@ -363,16 +363,20 @@ export async function createTransaction(
 
     if (isInstallment && installmentCount) {
       const parcelAmounts = splitAmount(values.amount, installmentCount);
+      const startAt = clampInstallmentCurrent(
+        values.installment_current,
+        installmentCount
+      );
 
-      const rows = Array.from({ length: installmentCount }, (_, index) => {
-        const installmentNumber = index + 1;
+      const rows = Array.from({ length: installmentCount - startAt + 1 }, (_, index) => {
+        const installmentNumber = startAt + index;
         const date = addMonthsISO(values.date, index);
-        const isFirst = installmentNumber === 1;
+        const isFirst = index === 0;
         const isPaid = isFirst ? values.is_paid : false;
         return {
           user_id: user.id,
           type: values.type,
-          amount: parcelAmounts[index],
+          amount: parcelAmounts[installmentNumber - 1],
           account_id: values.account_id,
           category_id: values.category_id || null,
           date,
@@ -1288,6 +1292,14 @@ function todayISODate() {
 }
 
 /** Divide o total em N parcelas em centavos; a última absorve o resto. */
+function clampInstallmentCurrent(
+  current: number | null | undefined,
+  count: number
+) {
+  const value = Math.trunc(Number(current) || 1);
+  return Math.min(Math.max(value, 1), count);
+}
+
 function splitAmount(total: number, count: number): number[] {
   const totalCents = Math.round(total * 100);
   const base = Math.floor(totalCents / count);
@@ -1518,6 +1530,10 @@ export async function convertTransactionToInstallments(
     }
 
     const parcelAmounts = splitAmount(values.amount, installmentCount);
+    const startAt = clampInstallmentCurrent(
+      values.installment_current,
+      installmentCount
+    );
     const baseDescription =
       stripInstallmentSuffix(values.description) ||
       stripInstallmentSuffix(current.description) ||
@@ -1531,7 +1547,7 @@ export async function convertTransactionToInstallments(
       current,
       {
         type: values.type,
-        amount: parcelAmounts[0],
+        amount: parcelAmounts[startAt - 1],
         account_id: values.account_id,
         category_id: values.category_id || null,
         date: firstDate,
@@ -1541,14 +1557,14 @@ export async function convertTransactionToInstallments(
           firstDate
         ),
         description: baseDescription
-          ? `${baseDescription} (1/${installmentCount})`
-          : `Parcela 1/${installmentCount}`,
+          ? `${baseDescription} (${startAt}/${installmentCount})`
+          : `Parcela ${startAt}/${installmentCount}`,
         notes: values.notes || null,
         payment_method: values.payment_method || null,
         is_paid: firstPaid,
         is_recurring: false,
         installment_count: installmentCount,
-        installment_current: 1,
+        installment_current: startAt,
       }
     );
 
@@ -1557,14 +1573,14 @@ export async function convertTransactionToInstallments(
     }
 
     const extraRows = Array.from(
-      { length: installmentCount - 1 },
+      { length: installmentCount - startAt },
       (_, index) => {
-        const installmentNumber = index + 2;
+        const installmentNumber = startAt + index + 1;
         const date = addMonthsISO(firstDate, index + 1);
         return {
           user_id: user.id,
           type: values.type,
-          amount: parcelAmounts[index + 1],
+          amount: parcelAmounts[installmentNumber - 1],
           account_id: values.account_id,
           category_id: values.category_id || null,
           date,
@@ -1582,10 +1598,13 @@ export async function convertTransactionToInstallments(
       }
     );
 
-    const { data: inserted, error: insertError } = await supabase
-      .from("transactions")
-      .insert(extraRows)
-      .select("id, installment_current, amount, date, is_paid");
+    const { data: inserted, error: insertError } =
+      extraRows.length > 0
+        ? await supabase
+            .from("transactions")
+            .insert(extraRows)
+            .select("id, installment_current, amount, date, is_paid")
+        : { data: [], error: null };
 
     if (insertError) return { error: insertError.message };
 
@@ -1593,8 +1612,8 @@ export async function convertTransactionToInstallments(
       {
         transaction_id: updated.data.id,
         user_id: user.id,
-        installment_number: 1,
-        amount: parcelAmounts[0],
+        installment_number: startAt,
+        amount: parcelAmounts[startAt - 1],
         due_date: firstDate,
         is_paid: firstPaid,
         paid_at: firstPaid ? new Date().toISOString() : null,
@@ -1612,7 +1631,10 @@ export async function convertTransactionToInstallments(
 
     await supabase.from("transaction_installments").insert(installmentRows);
     await revalidateFinancePaths();
-    return { success: true, data: { count: installmentCount } };
+    return {
+      success: true,
+      data: { count: installmentCount - startAt + 1 },
+    };
   } catch (error) {
     return {
       error:
