@@ -247,6 +247,52 @@ export function TransactionsManager({
     }
   }, [categoryFilter, categoryOptions]);
 
+  /** Reais + fixas projetadas nos ciclos de fatura do mês (p/ lookup e linhas). */
+  const ledgerTransactions = useMemo(() => {
+    const byId = new Map(
+      transactions.map((tx) => [tx.id, tx as DisplayTransaction])
+    );
+    for (const account of accounts) {
+      if (account.type !== "credit") continue;
+      const cycle = cycleForDueMonth(
+        account.credit_card?.closing_day ?? 1,
+        account.credit_card?.due_day ?? 10,
+        financeMonth.year,
+        financeMonth.month
+      );
+      for (const tx of withProjectedRecurringForCycle(transactions, cycle)) {
+        byId.set(tx.id, tx as DisplayTransaction);
+      }
+    }
+    return Array.from(byId.values());
+  }, [transactions, accounts, financeMonth.year, financeMonth.month]);
+
+  /** Há fatura de cartão no mês (aparece na lista como "Crédito"). */
+  const hasCreditInvoice = useMemo(() => {
+    if (filter === "income" || categoryFilter) return false;
+    for (const account of accounts) {
+      if (account.type !== "credit") continue;
+      const cycle = cycleForDueMonth(
+        account.credit_card?.closing_day ?? 1,
+        account.credit_card?.due_day ?? 10,
+        financeMonth.year,
+        financeMonth.month
+      );
+      const lines = listInvoiceExpenses(ledgerTransactions, account.id, cycle);
+      if (lines.length === 0) continue;
+      if (filter === "pending" && lines.every((line) => line.isPaid)) continue;
+      return true;
+    }
+    return false;
+  }, [
+    accounts,
+    ledgerTransactions,
+    financeMonth.year,
+    financeMonth.month,
+    filter,
+    categoryFilter,
+  ]);
+
   const methodOptions = useMemo(() => {
     const used = new Set<string>();
     for (const tx of monthTransactions) {
@@ -258,6 +304,7 @@ export function TransactionsManager({
       const method = tx.payment_method as string | null;
       if (method) used.add(method);
     }
+    if (hasCreditInvoice) used.add("credit");
 
     const fromCatalog = paymentMethods.filter((method) => used.has(method.slug));
     const known = new Set(fromCatalog.map((method) => method.slug));
@@ -279,6 +326,7 @@ export function TransactionsManager({
     creditAccountIds,
     categoryFilter,
     paymentMethods,
+    hasCreditInvoice,
   ]);
 
   useEffect(() => {
@@ -287,26 +335,6 @@ export function TransactionsManager({
       setMethodFilter(null);
     }
   }, [methodFilter, methodOptions]);
-
-  /** Reais + fixas projetadas nos ciclos de fatura do mês (p/ lookup e linhas). */
-  const ledgerTransactions = useMemo(() => {
-    const byId = new Map(
-      transactions.map((tx) => [tx.id, tx as DisplayTransaction])
-    );
-    for (const account of accounts) {
-      if (account.type !== "credit") continue;
-      const cycle = cycleForDueMonth(
-        account.credit_card?.closing_day ?? 1,
-        account.credit_card?.due_day ?? 10,
-        financeMonth.year,
-        financeMonth.month
-      );
-      for (const tx of withProjectedRecurringForCycle(transactions, cycle)) {
-        byId.set(tx.id, tx as DisplayTransaction);
-      }
-    }
-    return Array.from(byId.values());
-  }, [transactions, accounts, financeMonth.year, financeMonth.month]);
 
   const invoiceRows = useMemo(() => {
     const query = search.trim().toLowerCase();
