@@ -233,6 +233,10 @@ export function TransactionCreateDialog({
   const [datePreset, setDatePreset] = useState<DatePreset>("today");
   const [showCalendar, setShowCalendar] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  /** Parcelado: o valor digitado é o total da compra ou o valor de cada parcela. */
+  const [installmentValueMode, setInstallmentValueMode] = useState<
+    "total" | "parcel"
+  >("total");
   const [showAmountError, setShowAmountError] = useState(false);
   const [keepOpenAfterSave, setKeepOpenAfterSave] = useState(false);
   const [quickCategoryOpen, setQuickCategoryOpen] = useState(false);
@@ -275,6 +279,7 @@ export function TransactionCreateDialog({
     if (!open) return;
     let cancelled = false;
     setLoading(true);
+    setInstallmentValueMode("total");
     setShowDetails(false);
     setShowCalendar(false);
     setShowAmountError(false);
@@ -417,6 +422,12 @@ export function TransactionCreateDialog({
     Math.max(1, activeInstallmentCount)
   );
 
+  /** Total que o servidor divide pelas parcelas (valor digitado × N se for por parcela). */
+  const installmentTotalAmount =
+    installmentValueMode === "parcel"
+      ? Math.round(form.amount * activeInstallmentCount * 100) / 100
+      : form.amount;
+
   const installmentPreview = useMemo(() => {
     if (!willSplitInstallments) return null;
     const count =
@@ -424,10 +435,14 @@ export function TransactionCreateDialog({
         ? Number(form.installment_count) || 0
         : creditInstallmentCount;
     if (count < 2 || !form.amount) return null;
+    const total =
+      installmentValueMode === "parcel"
+        ? Math.round(form.amount * count * 100) / 100
+        : form.amount;
     return {
       count,
-      parcel: form.amount / count,
-      total: form.amount,
+      parcel: total / count,
+      total,
     };
   }, [
     willSplitInstallments,
@@ -435,11 +450,22 @@ export function TransactionCreateDialog({
     form.installment_count,
     form.amount,
     creditInstallmentCount,
+    installmentValueMode,
   ]);
 
   const installmentCurrentField =
     activeInstallmentCount >= 2 ? (
       <div className="space-y-2">
+        <Label>O valor informado é</Label>
+        <Select
+          value={installmentValueMode}
+          onChange={(e) =>
+            setInstallmentValueMode(e.target.value as "total" | "parcel")
+          }
+        >
+          <option value="total">Total da compra</option>
+          <option value="parcel">Valor de cada parcela</option>
+        </Select>
         <Label>Parcela atual</Label>
         <Select
           value={String(currentInstallment)}
@@ -500,6 +526,7 @@ export function TransactionCreateDialog({
     setCounterpartyBank(null);
     setAmountDigits("");
     setDatePreset("today");
+    setInstallmentValueMode("total");
     setShowDetails(false);
     setShowCalendar(false);
     setShowAmountError(false);
@@ -619,6 +646,7 @@ export function TransactionCreateDialog({
             transaction.id,
             {
               ...form,
+              amount: installmentTotalAmount,
               type,
               description,
               category_id: form.category_id || null,
@@ -706,6 +734,7 @@ export function TransactionCreateDialog({
 
       const result = await createTransaction({
         ...form,
+        amount: shouldSplit ? installmentTotalAmount : form.amount,
         type,
         description:
           composeDescriptionWithBank(descriptionLabel, counterpartyBank) ||
