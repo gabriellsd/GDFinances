@@ -87,12 +87,19 @@ export function planCreditInvoiceImport(input: {
   existing: CreditInvoiceExistingRow[];
   lines: ExpandedInvoiceLine[];
 }): CreditInvoiceImportPlan {
-  const existingKeys = new Set<string>();
-  const softKeys = new Set<string>();
-  const installmentKeys = new Set<string>();
+  // Cada linha existente cobre no máximo uma linha do arquivo: três cobranças
+  // iguais no mês (ex.: Apple 59,90) com uma só no banco → insere as outras duas.
+  const strongIndex = new Map<string, number[]>();
+  const softIndex = new Map<string, number[]>();
   const mirrorKeys = new Set<string>();
 
-  for (const row of input.existing) {
+  const indexRow = (map: Map<string, number[]>, key: string, rowIndex: number) => {
+    const list = map.get(key);
+    if (!list) map.set(key, [rowIndex]);
+    else if (!list.includes(rowIndex)) list.push(rowIndex);
+  };
+
+  input.existing.forEach((row, rowIndex) => {
     const amount = Number(row.amount);
     const descriptions = [
       row.description,
@@ -101,15 +108,27 @@ export function planCreditInvoiceImport(input: {
     ].filter((value, index, all) => value && all.indexOf(value) === index);
 
     for (const description of descriptions) {
-      existingKeys.add(lineKey(String(row.date), description, amount));
-      softKeys.add(softMonthKey(String(row.date), description, amount));
-      mirrorKeys.add(
-        pixCreditMirrorKey(String(row.date), description ?? "", amount)
-      );
+      indexRow(strongIndex, `e|${lineKey(String(row.date), description, amount)}`, rowIndex);
+      indexRow(softIndex, softMonthKey(String(row.date), description, amount), rowIndex);
+      const mirror = pixCreditMirrorKey(String(row.date), description ?? "", amount);
+      mirrorKeys.add(mirror);
+      indexRow(strongIndex, `m|${mirror}`, rowIndex);
       const installmentKey = installmentIdentityKey(description, amount);
-      if (installmentKey) installmentKeys.add(installmentKey);
+      if (installmentKey) indexRow(strongIndex, `i|${installmentKey}`, rowIndex);
     }
-  }
+  });
+
+  const consumedRows = new Set<number>();
+  const takeRow = (map: Map<string, number[]>, keys: string[]) => {
+    for (const key of keys) {
+      const rowIndex = map.get(key)?.find((index) => !consumedRows.has(index));
+      if (rowIndex != null) {
+        consumedRows.add(rowIndex);
+        return true;
+      }
+    }
+    return false;
+  };
 
   // 1) Dentro do arquivo: remove espelhos Pix no Crédito (fica a linha sem prefixo).
   const preferred: ExpandedInvoiceLine[] = [];
@@ -131,31 +150,46 @@ export function planCreditInvoiceImport(input: {
     }
   }
 
+  const lineKeys = preferred.map((line) => {
+    const installment = installmentIdentityKey(line.description, line.amount);
+    const mirror = pixCreditMirrorKey(line.date, line.description, line.amount);
+    return {
+      exact: lineKey(line.date, line.description, line.amount),
+      soft: softMonthKey(line.date, line.description, line.amount),
+      installment,
+      mirror,
+      strong: [
+        `e|${lineKey(line.date, line.description, line.amount)}`,
+        ...(installment ? [`i|${installment}`] : []),
+        `m|${mirror}`,
+      ],
+    };
+  });
+
+  const matchedExisting = new Set<number>();
+  lineKeys.forEach((keys, index) => {
+    if (takeRow(strongIndex, keys.strong)) matchedExisting.add(index);
+  });
+  lineKeys.forEach((keys, index) => {
+    if (matchedExisting.has(index)) return;
+    if (takeRow(softIndex, [keys.soft])) matchedExisting.add(index);
+  });
+
   const planned: CreditInvoicePlanItem[] = [];
   const seenInPlan = new Set<string>();
-  const seenSoft = new Set<string>();
   const seenInstallment = new Set<string>();
   const seenMirror = new Set<string>();
 
-  for (const line of preferred) {
-    const exact = lineKey(line.date, line.description, line.amount);
-    const soft = softMonthKey(line.date, line.description, line.amount);
-    const installment = installmentIdentityKey(line.description, line.amount);
-    const mirror = pixCreditMirrorKey(line.date, line.description, line.amount);
+  preferred.forEach((line, index) => {
+    const { exact, installment, mirror } = lineKeys[index];
 
-    if (
-      existingKeys.has(exact) ||
-      softKeys.has(soft) ||
-      (installment && installmentKeys.has(installment)) ||
-      mirrorKeys.has(mirror)
-    ) {
+    if (matchedExisting.has(index)) {
       planned.push({ status: "skip", line, reason: "duplicate" });
-      continue;
+      return;
     }
 
     if (
       seenInPlan.has(exact) ||
-      seenSoft.has(soft) ||
       (installment && seenInstallment.has(installment)) ||
       seenMirror.has(mirror)
     ) {
@@ -166,7 +200,7 @@ export function planCreditInvoiceImport(input: {
           ? "pix_mirror"
           : "near_duplicate",
       });
-      continue;
+      return;
     }
 
     // Espelho Pix de algo que já existe no banco → coberto, não inserir.
@@ -176,16 +210,15 @@ export function planCreditInvoiceImport(input: {
         line,
         reason: "pix_mirror",
       });
-      continue;
+      return;
     }
 
     seenInPlan.add(exact);
-    seenSoft.add(soft);
     seenMirror.add(mirror);
     if (installment) seenInstallment.add(installment);
 
     planned.push({ status: "insert", line });
-  }
+  });
 
   // Linhas descartadas no merge Pix do arquivo (a versão Pix quando havia as duas).
   const preferredSet = new Set(preferred);
