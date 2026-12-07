@@ -189,10 +189,6 @@ export function StatementImportDialog({
     readFile(file);
   }
 
-  function onFileCancel() {
-    if (!ready) onOpenChange(false);
-  }
-
   function confirmImport() {
     if (!account) return;
     if (lines.length === 0) {
@@ -266,7 +262,6 @@ export function StatementImportDialog({
         accept=".csv,.txt,.ofx,.qfx,text/csv,text/plain"
         className="sr-only"
         onChange={onFile}
-        onCancel={onFileCancel}
       />
 
       <Dialog
