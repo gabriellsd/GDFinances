@@ -493,8 +493,7 @@ export function TransactionsManager({
         .reduce((sum, tx) => sum + Number(tx.amount), 0) +
       invoiceRows.reduce((sum, row) => sum + row.paidTotal, 0);
 
-    // Saldo no fim do mês financeiro selecionado.
-    // Previsto = esse saldo ± pendências só do mês.
+    // Saldo no fim do mês financeiro selecionado (referência).
     const totalBalance = computeCashBalanceAsOf(
       accounts,
       transactions,
@@ -508,6 +507,10 @@ export function TransactionsManager({
       toISODate(new Date())
     );
 
+    // Estimativa da conta = saldo de hoje + pendências do mês (a receber − a pagar).
+    const projectedBalance =
+      currentCashBalance + pendingIncome - pendingExpense;
+
     return {
       totalBalance,
       currentCashBalance,
@@ -518,7 +521,8 @@ export function TransactionsManager({
       paidExpense,
       pendingExpense,
       balance: income - expense,
-      projectedBalance: totalBalance + pendingIncome - pendingExpense,
+      projectedBalance,
+      projectedDelta: pendingIncome - pendingExpense,
     };
   }, [
     monthTransactions,
@@ -849,13 +853,23 @@ export function TransactionsManager({
               signed: false,
             },
             {
-              label: "Saldo previsto",
+              label: "Estimativa",
               value: stats.projectedBalance,
               icon: Sparkles,
               iconWrap:
                 "bg-violet-100 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300",
               tone: "auto" as const,
               signed: false,
+              hint:
+                Math.abs(stats.projectedDelta) > 0.004
+                  ? `atual ${stats.projectedDelta >= 0 ? "+" : "−"} ${formatCurrency(Math.abs(stats.projectedDelta))} pendente`
+                  : "igual ao saldo atual",
+              hintTone:
+                stats.projectedDelta > 0.004
+                  ? ("income" as const)
+                  : stats.projectedDelta < -0.004
+                    ? ("expense" as const)
+                    : ("muted" as const),
             },
             {
               label: "Receitas",
@@ -1155,6 +1169,12 @@ export function TransactionsManager({
               "pending" in metric && typeof metric.pending === "number"
                 ? metric.pending
                 : 0;
+            const hint =
+              "hint" in metric && typeof metric.hint === "string"
+                ? metric.hint
+                : null;
+            const hintTone =
+              "hintTone" in metric ? metric.hintTone : undefined;
             return (
               <Card key={metric.label} className="border-border/70">
                 <CardContent className="flex items-center gap-3 p-4">
@@ -1188,6 +1208,20 @@ export function TransactionsManager({
                         )}
                       >
                         {formatCurrency(pending)} pendente
+                      </p>
+                    ) : null}
+                    {hint ? (
+                      <p
+                        className={cn(
+                          "truncate text-[11px]",
+                          hintTone === "expense"
+                            ? "text-destructive"
+                            : hintTone === "income"
+                              ? "text-success"
+                              : "text-muted-foreground"
+                        )}
+                      >
+                        {hint}
                       </p>
                     ) : null}
                   </div>
