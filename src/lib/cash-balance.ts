@@ -1,7 +1,3 @@
-import {
-  isImportedInvoiceNote,
-  isPreviousImportedInstallment,
-} from "@/lib/invoice-import";
 import { lastDayOfMonth, toISODate } from "@/lib/credit-invoice";
 
 type CashAccount = {
@@ -74,11 +70,9 @@ export function computeCashBalanceAsOf(
     accounts.filter((account) => account.type === "credit").map((account) => account.id)
   );
   const cashIds = new Set(cashAccounts.map((account) => account.id));
-  const paymentAccountId = cashAccounts[0]?.id ?? null;
   const useInitial = asOfDate >= CASH_INITIAL_BALANCE_FROM;
 
   const deltaByAccount = new Map<string, number>();
-  let paidCreditExpenses = 0;
 
   for (const tx of transactions) {
     if (!tx.is_paid) continue;
@@ -90,39 +84,17 @@ export function computeCashBalanceAsOf(
       continue;
     }
 
-    const amount = Number(tx.amount);
-
-    if (creditIds.has(tx.account_id)) {
-      if (
-        tx.type === "expense" &&
-        !isPreviousImportedInstallment(tx.notes) &&
-        !isImportedInvoiceNote(tx.notes)
-      ) {
-        paidCreditExpenses += amount;
-      }
-      continue;
-    }
-
+    // Cartão não move o caixa: a saída é o "Pagamento de fatura" na corrente.
+    if (creditIds.has(tx.account_id)) continue;
     if (!cashIds.has(tx.account_id)) continue;
 
-    if (
-      tx.type === "transfer" &&
-      String(tx.description ?? "").toLowerCase().startsWith("pagamento fatura")
-    ) {
-      continue;
-    }
-
+    const amount = Number(tx.amount);
     const current = deltaByAccount.get(tx.account_id) ?? 0;
     if (tx.type === "income") {
       deltaByAccount.set(tx.account_id, current + amount);
     } else {
       deltaByAccount.set(tx.account_id, current - amount);
     }
-  }
-
-  if (paymentAccountId && paidCreditExpenses > 0) {
-    const current = deltaByAccount.get(paymentAccountId) ?? 0;
-    deltaByAccount.set(paymentAccountId, current - paidCreditExpenses);
   }
 
   return cashAccounts.reduce((sum, account) => {

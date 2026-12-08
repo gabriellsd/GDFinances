@@ -2,10 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 import {
-  isImportedInvoiceNote,
-  isPreviousImportedInstallment,
-} from "@/lib/invoice-import";
-import {
   CASH_INITIAL_BALANCE_FROM,
   cashMovementDate,
 } from "@/lib/cash-balance";
@@ -403,8 +399,8 @@ async function listPaidBalanceTransactions(
   return rows;
 }
 
-export async function syncCashBalancesFromTransactions(options?: {
-  /** Conta da qual sai o pagamento das faturas de crédito. */
+export async function syncCashBalancesFromTransactions(_options?: {
+  /** Mantido por compatibilidade; o caixa segue só os lançamentos da corrente. */
   creditPaymentAccountId?: string;
 }): Promise<ActionResult> {
   try {
@@ -430,15 +426,8 @@ export async function syncCashBalancesFromTransactions(options?: {
 
     const creditIds = new Set((creditRes.data ?? []).map((row) => row.id));
     const cashAccounts = cashRes.data ?? [];
-    const cashIds = new Set(cashAccounts.map((row) => row.id));
-    const paymentAccountId =
-      options?.creditPaymentAccountId &&
-      cashIds.has(options.creditPaymentAccountId)
-        ? options.creditPaymentAccountId
-        : (cashAccounts[0]?.id ?? null);
 
     const deltaByAccount = new Map<string, number>();
-    let paidCreditExpenses = 0;
 
     for (const tx of paidTx) {
       // Saldo inicial = abertura de dezembro; não recontar movimentos anteriores.
@@ -446,40 +435,16 @@ export async function syncCashBalancesFromTransactions(options?: {
         continue;
       }
 
+      // Cartão não move o caixa: a saída é o "Pagamento de fatura" na corrente.
+      if (creditIds.has(tx.account_id)) continue;
+
       const amount = Number(tx.amount);
-
-      if (creditIds.has(tx.account_id)) {
-        // Fatura importada já veio “fechada” no extrato; não desconta de novo na corrente.
-        if (
-          tx.type === "expense" &&
-          !isPreviousImportedInstallment(tx.notes) &&
-          !isImportedInvoiceNote(tx.notes)
-        ) {
-          paidCreditExpenses += amount;
-        }
-        continue;
-      }
-
-      // Pagamento de fatura já está representado pelas despesas de crédito pagas.
-      if (
-        tx.type === "transfer" &&
-        String(tx.description ?? "").toLowerCase().startsWith("pagamento fatura")
-      ) {
-        continue;
-      }
-
       const current = deltaByAccount.get(tx.account_id) ?? 0;
       if (tx.type === "income") {
         deltaByAccount.set(tx.account_id, current + amount);
       } else {
         deltaByAccount.set(tx.account_id, current - amount);
       }
-    }
-
-    // Despesas de crédito pagas saem do saldo da conta de pagamento.
-    if (paymentAccountId && paidCreditExpenses > 0) {
-      const current = deltaByAccount.get(paymentAccountId) ?? 0;
-      deltaByAccount.set(paymentAccountId, current - paidCreditExpenses);
     }
 
     for (const account of cashAccounts) {

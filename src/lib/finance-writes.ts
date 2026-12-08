@@ -82,30 +82,18 @@ export async function syncCashBalances(
 
     const creditIds = new Set((creditRes.data ?? []).map((row) => row.id));
     const cashAccounts = cashRes.data ?? [];
-    const cashIds = new Set(cashAccounts.map((row) => row.id));
-    const paymentAccountId =
-      options?.creditPaymentAccountId && cashIds.has(options.creditPaymentAccountId)
-        ? options.creditPaymentAccountId
-        : (cashAccounts[0]?.id ?? null);
 
     const deltaByAccount = new Map<string, number>();
-    let paidCreditExpenses = 0;
 
     for (const tx of txRes.data ?? []) {
+      // Cartão não move o caixa: a saída é o "Pagamento de fatura" na corrente.
+      if (creditIds.has(tx.account_id)) continue;
       const amount = Number(tx.amount);
-      if (creditIds.has(tx.account_id)) {
-        if (tx.type === "expense") paidCreditExpenses += amount;
-        continue;
-      }
-      if (tx.type === "transfer" && String(tx.description ?? "").toLowerCase().startsWith("pagamento fatura")) {
-        continue;
-      }
       const current = deltaByAccount.get(tx.account_id) ?? 0;
-      deltaByAccount.set(tx.account_id, tx.type === "income" ? current + amount : current - amount);
-    }
-
-    if (paymentAccountId && paidCreditExpenses > 0) {
-      deltaByAccount.set(paymentAccountId, (deltaByAccount.get(paymentAccountId) ?? 0) - paidCreditExpenses);
+      deltaByAccount.set(
+        tx.account_id,
+        tx.type === "income" ? current + amount : current - amount
+      );
     }
 
     for (const account of cashAccounts) {
