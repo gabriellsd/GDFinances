@@ -159,7 +159,14 @@ export function planBankStatementImport(input: {
   const { accountId, defaultDueDay, existing, lines } = input;
 
   const existingKeys = new Set<string>();
-  const softPaidKeys = new Set<string>();
+  /** Mês + título normalizado + valor (pago ou pendente): evita "Novo" no reimport. */
+  const softExistingKeys = new Set<string>();
+  const softExistingRows: Array<{
+    type: string;
+    month: string;
+    description: string | null;
+    amount: number;
+  }> = [];
 
   for (const row of existing) {
     const amount = Number(row.amount);
@@ -181,22 +188,51 @@ export function planBankStatementImport(input: {
       }
     }
 
-    if (row.is_paid) {
-      const month = String(row.date).slice(0, 7);
-      softPaidKeys.add(
-        softIdentityKey(row.type, month, row.description, amount)
+    const month = String(row.date).slice(0, 7);
+    softExistingKeys.add(
+      softIdentityKey(row.type, month, row.description, amount)
+    );
+    softExistingRows.push({
+      type: row.type,
+      month,
+      description: row.description,
+      amount,
+    });
+    if (row.payment_date) {
+      const payMonth = String(row.payment_date).slice(0, 7);
+      softExistingKeys.add(
+        softIdentityKey(row.type, payMonth, row.description, amount)
       );
-      if (row.payment_date) {
-        softPaidKeys.add(
-          softIdentityKey(
-            row.type,
-            String(row.payment_date).slice(0, 7),
-            row.description,
-            amount
-          )
-        );
+      if (payMonth !== month) {
+        softExistingRows.push({
+          type: row.type,
+          month: payMonth,
+          description: row.description,
+          amount,
+        });
       }
     }
+  }
+
+  function softMonthExists(
+    type: string,
+    months: string[],
+    description: string,
+    amount: number
+  ) {
+    for (const month of months) {
+      if (softExistingKeys.has(softIdentityKey(type, month, description, amount))) {
+        return true;
+      }
+    }
+    // Nome próximo + valor quase igual no mesmo mês (reimport com rótulo OFX diferente).
+    return softExistingRows.some(
+      (row) =>
+        row.type === type &&
+        months.includes(row.month) &&
+        amountRelDiff(row.amount, amount) <= MAX_GENERIC_AMOUNT_REL &&
+        recurringTitlesLooselyMatch(row.description, description)
+    );
   }
 
   const recurringBySeries = new Map<
@@ -313,12 +349,16 @@ export function planBankStatementImport(input: {
     const dueMonth = dueDate.slice(0, 7);
     const paymentMonth = line.date.slice(0, 7);
     const dupKey = `${line.type}|${invoiceLineKey(line.date, line.description, line.amount)}`;
-    const softKeys = [
-      softIdentityKey(line.type, dueMonth, line.description, line.amount),
-      softIdentityKey(line.type, paymentMonth, line.description, line.amount),
-    ];
 
-    if (existingKeys.has(dupKey) || softKeys.some((key) => softPaidKeys.has(key))) {
+    if (
+      existingKeys.has(dupKey) ||
+      softMonthExists(
+        line.type,
+        [dueMonth, paymentMonth],
+        line.description,
+        line.amount
+      )
+    ) {
       skipped.push({ status: "skip", line, reason: "duplicate" });
       return;
     }
